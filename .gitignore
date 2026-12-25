@@ -1,0 +1,14 @@
+node_modules/
+.next/
+dist/
+.local-data/
+*.tsbuildinfo
+.env
+.env.local
+backend/.env
+!.env.example
+!backend/.env.example
+.dev.vars
+.open-next/
+cloudflare-env.d.ts
+.DS_Store
