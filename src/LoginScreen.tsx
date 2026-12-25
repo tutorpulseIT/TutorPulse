@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { ArrowRight, ArrowUpRight, BookOpen, Check, Clock3, Eye, EyeOff, GraduationCap, Sparkles, Star, Target, Users } from 'lucide-react'
-import { backendRequest, type Role } from './api'
+import { backendRequest, type AuthUser, type Role } from './api'
 
 type Mode = 'login' | 'register'
 
-export default function LoginScreen({ onLogin }: { onLogin: (role: Role, token: string) => void }) {
+export default function LoginScreen({ onLogin }: { onLogin: (user: AuthUser, token: string) => void }) {
   const [mode, setMode] = useState<Mode>('login')
   const [role, setRole] = useState<Role | null>(null)
   const [name, setName] = useState('')
@@ -25,8 +25,8 @@ export default function LoginScreen({ onLogin }: { onLogin: (role: Role, token: 
     if (mode === 'register' && role === 'Admin') { setError('Admin accounts are created by the platform owner.'); return }
     setLoading(true)
     try {
-      const data = await backendRequest<{ user: { role: Role }; token: string }>(`/auth/${mode}`, { method: 'POST', body: JSON.stringify({ name, email, password, role }) })
-      onLogin(data.user.role, data.token)
+      const data = await backendRequest<{ user: AuthUser; token: string }>(`/auth/${mode}`, { method: 'POST', body: JSON.stringify({ name, email, password, role }) })
+      onLogin(data.user, data.token)
     } catch (error) { setError(error instanceof Error ? error.message : 'Unable to reach the server. Please try again.') } finally { setLoading(false) }
   }
   const rolePicker = <div className="login-role-picker" role="group" aria-label="Choose account type">{(['Student', 'Parent', 'Teacher', 'Admin'] as Role[]).map(item => <button type="button" key={item} className={role === item ? 'selected' : ''} onClick={() => chooseRole(item)}>{item === 'Student' ? <GraduationCap size={16}/> : item === 'Parent' ? <Users size={16}/> : <BookOpen size={16}/>}<span>{item}</span></button>)}</div>

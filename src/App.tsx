@@ -5,7 +5,7 @@ import EnrollmentPage from './EnrollmentPage'
 import WorkspacePage from './WorkspacePage'
 import LoginScreen from './LoginScreen'
 import AdminDashboard from './AdminDashboard'
-import { backendRequest, type Role } from './api'
+import { backendRequest, type AuthUser, type Role } from './api'
 import { Activity, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, FileText, GraduationCap, LayoutDashboard, LogOut, Menu, MessageCircle, MoreHorizontal, Play, Plus, Search, Settings, Sparkles, Users, X } from 'lucide-react'
 
 const navByRole: Record<Role, string[]> = {
@@ -20,11 +20,14 @@ const week = [
 
 export default function App() {
   const previewLanding = typeof window !== 'undefined' && (() => { const params = new URLSearchParams(window.location.search); return params.get('preview') === 'landing' || params.get('landing') === '1' })()
-  const [role, setRole] = useState<Role>(() => (localStorage.getItem('onedigital-demo-role') as Role) || 'Student')
-  const [signedIn, setSignedIn] = useState(() => !previewLanding && localStorage.getItem('onedigital-demo-session') === 'active')
+  const [user, setUser] = useState<AuthUser | null>(() => {
+    try { return JSON.parse(localStorage.getItem('tutor-pulse-user') || 'null') as AuthUser | null } catch { return null }
+  })
+  const [role, setRole] = useState<Role>(() => user?.role || 'Student')
+  const [signedIn, setSignedIn] = useState(() => !previewLanding && localStorage.getItem('tutor-pulse-session') === 'active' && Boolean(localStorage.getItem('tutor-pulse-token')))
   const [authToken, setAuthToken] = useState(() => localStorage.getItem('tutor-pulse-token') || '')
   const [enrolledCourses, setEnrolledCourses] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem(`onedigital-demo-enrollments-${(localStorage.getItem('onedigital-demo-role') as Role) || 'Student'}`) || '[]') as string[] } catch { return [] }
+    try { return JSON.parse(localStorage.getItem(`tutor-pulse-enrollments-${user?.id || 'current'}`) || '[]') as string[] } catch { return [] }
   })
   useEffect(() => {
     if (!signedIn || !authToken) return
@@ -42,28 +45,29 @@ export default function App() {
   const nav = role === 'Student' && enrolledCourses.length > 0
     ? ['Overview', 'Explore courses', 'My courses', 'Live classes', 'Timetable', 'Assignments', 'My progress']
     : navByRole[role]
-  const setRoleView = (next: Role) => { setRole(next); localStorage.setItem('onedigital-demo-role', next); setEnrolledCourses(JSON.parse(localStorage.getItem(`onedigital-demo-enrollments-${next}`) || '[]') as string[]); setActive('Overview'); setMenuOpen(false); setRoleMenuOpen(false) }
-  const names: Record<Role, string> = { Student: 'Maya', Parent: 'Alex Morgan', Teacher: 'Olivia', Admin: 'Jordan' }
+  const setRoleView = (next: Role) => { setRole(next); setEnrolledCourses(JSON.parse(localStorage.getItem(`tutor-pulse-enrollments-${user?.id || 'current'}`) || '[]') as string[]); setActive('Overview'); setMenuOpen(false); setRoleMenuOpen(false) }
+  const displayName = user?.name?.trim() || 'Learner'
+  const firstName = displayName.split(/\s+/)[0]
   const greeting: Record<Role, string> = { Student: 'Ready for a great day?', Parent: 'Here’s your family at a glance.', Teacher: 'Your classroom is looking good.', Admin: 'Everything is in one place.' }
   const iconFor = (label: string) => label === 'Overview' ? <LayoutDashboard /> : label.includes('course') ? <BookOpen /> : label.includes('class') || label === 'Schedule' ? <CalendarDays /> : label === 'Timetable' || label.includes('calendar') ? <CalendarDays /> : label.includes('Assignment') ? <FileText /> : label.includes('progress') || label === 'Analytics' ? <Activity /> : label.includes('children') || label === 'Students' ? <Users /> : label === 'Attendance' ? <Check /> : <MessageCircle />
 
-  if (!signedIn) return <LoginScreen onLogin={(next, token) => { setRole(next); setAuthToken(token); localStorage.setItem('tutor-pulse-token', token); localStorage.setItem('onedigital-demo-role', next); localStorage.setItem('onedigital-demo-session', 'active'); setEnrolledCourses(JSON.parse(localStorage.getItem(`onedigital-demo-enrollments-${next}`) || '[]') as string[]); setActive('Overview'); setSignedIn(true) }} />
+  if (!signedIn) return <LoginScreen onLogin={(nextUser, token) => { setUser(nextUser); setRole(nextUser.role); setAuthToken(token); localStorage.setItem('tutor-pulse-user', JSON.stringify(nextUser)); localStorage.setItem('tutor-pulse-token', token); localStorage.setItem('tutor-pulse-session', 'active'); setEnrolledCourses(JSON.parse(localStorage.getItem(`tutor-pulse-enrollments-${nextUser.id}`) || '[]') as string[]); setActive('Overview'); setSignedIn(true) }} />
 
   const enrollCourse = (courseName: string) => setEnrolledCourses(current => {
     const next = current.includes(courseName) ? current : [...current, courseName]
-    localStorage.setItem(`onedigital-demo-enrollments-${role}`, JSON.stringify(next))
+    localStorage.setItem(`tutor-pulse-enrollments-${user?.id || 'current'}`, JSON.stringify(next))
     return next
   })
 
-  const signOut = () => { localStorage.removeItem('tutor-pulse-token'); localStorage.removeItem('onedigital-demo-session'); setAuthToken(''); setSignedIn(false); setActive('Overview') }
+  const signOut = () => { localStorage.removeItem('tutor-pulse-token'); localStorage.removeItem('tutor-pulse-user'); localStorage.removeItem('tutor-pulse-session'); setAuthToken(''); setUser(null); setSignedIn(false); setActive('Overview') }
   if (role === 'Admin') return <AdminDashboard active={active} onNavigate={setActive} onSignOut={signOut} />
   return <div className="app-shell">
     <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
       <div className="brand"><div className="brand-mark"><GraduationCap size={23}/><span /></div><span className="brand-name">Tutor <span>Pulse</span></span></div>
       <div className="workspace-label">YOUR LEARNING SPACE</div>
       <div className="role-switcher">
-        <div className="avatar avatar-lilac">{role === 'Teacher' ? 'OC' : role === 'Parent' ? 'AM' : 'MK'}</div>
-        <div className="role-info"><strong>{role === 'Student' ? 'Maya’s workspace' : role === 'Parent' ? 'Family workspace' : 'Olivia’s classroom'}</strong><span>{role} account</span></div>
+        <div className="avatar avatar-lilac">{displayName.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase()}</div>
+        <div className="role-info"><strong>{role === 'Parent' ? `${firstName}'s family workspace` : role === 'Teacher' ? `${firstName}'s classroom` : `${firstName}'s workspace`}</strong><span>{role} account</span></div>
         <button className="role-toggle" aria-label="Choose workspace" aria-expanded={roleMenuOpen} onClick={() => setRoleMenuOpen(!roleMenuOpen)}><ChevronDown size={16} className={`muted ${roleMenuOpen ? 'expanded' : ''}`}/></button>
         {roleMenuOpen && <div className="role-menu" role="menu" aria-label="Switch workspace">{(['Student','Parent','Teacher'] as Role[]).map((choice,i)=><button role="menuitem" key={choice} className={`role-option ${role===choice?'current':''}`} onClick={() => setRoleView(choice)}><span className={`role-option-icon option-${choice.toLowerCase()}`}>{choice==='Student'?<GraduationCap size={17}/>:choice==='Parent'?<Users size={17}/>:<BookOpen size={17}/>}</span><span className="role-option-copy"><b>{choice}</b><small>{['Learn and explore courses','Support your family’s learning','Teach and manage your courses'][i]}</small></span>{role===choice&&<Check size={16} className="role-option-check"/>}</button>)}</div>}
       </div>
@@ -72,11 +76,11 @@ export default function App() {
     </aside>
     {menuOpen && <button className="scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)} />}
     <main className="main-area">
-      <header className="topbar"><button className="mobile-menu icon-button" aria-label="Open menu" onClick={() => setMenuOpen(true)}><Menu/></button><div className="crumb">{role} <ChevronRight size={14}/><strong>{active}</strong></div><div className="top-actions"><button className="search-box"><Search size={16}/><span>Search anything</span><kbd>⌘ K</kbd></button><button className="icon-button bell-button" aria-label="Notifications" onClick={() => setNotice(!notice)}><Bell size={19}/><i/></button><div className="top-divider"/><button className="profile-button"><div className="avatar avatar-photo">{role === 'Teacher' ? 'OC' : role === 'Parent' ? 'AM' : 'MK'}</div><span>{names[role]} {role === 'Student' ? 'Kim' : role === 'Parent' ? 'Morgan' : 'Chen'}</span><ChevronDown size={15}/></button></div></header>
+      <header className="topbar"><button className="mobile-menu icon-button" aria-label="Open menu" onClick={() => setMenuOpen(true)}><Menu/></button><div className="crumb">{role} <ChevronRight size={14}/><strong>{active}</strong></div><div className="top-actions"><button className="search-box"><Search size={16}/><span>Search anything</span><kbd>⌘ K</kbd></button><button className="icon-button bell-button" aria-label="Notifications" onClick={() => setNotice(!notice)}><Bell size={19}/><i/></button><div className="top-divider"/><button className="profile-button"><div className="avatar avatar-photo">{displayName.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase()}</div><span>{displayName}</span><ChevronDown size={15}/></button></div></header>
       {notice && <div className="notice-pop"><strong>You’re all caught up!</strong><span>New updates will appear here.</span><button onClick={() => setNotice(false)}><X size={15}/></button></div>}
       <div className="content-wrap">
         {((role === 'Student' && (active === 'Explore courses' || (active === 'My courses' && enrolledCourses.length > 0))) || (role === 'Teacher' && active === 'My courses') || (role === 'Parent' && active === 'My children')) ? <EnrollmentPage role={role} authToken={authToken} enrolledCourses={enrolledCourses} startInMyLearning={role === 'Student' && active === 'My courses'} onEnroll={enrollCourse} onBack={() => setActive('Overview')} /> : active !== 'Overview' ? <WorkspacePage role={role} active={active} enrolledCourses={enrolledCourses} onNavigate={setActive} /> : <>
-        <div className="page-heading"><div><div className="eyebrow">WEDNESDAY, OCTOBER 14, 2026 <span className="sun">✦</span></div><h1>Good morning, {names[role]} <span className="wave">✳</span></h1><p>{active === 'Overview' ? greeting[role] : `${active} · Your learning journey, all in one place.`}</p></div><button className="date-button"><CalendarDays size={16}/> This week <ChevronDown size={15}/></button></div>
+        <div className="page-heading"><div><div className="eyebrow">WEDNESDAY, OCTOBER 14, 2026 <span className="sun">✦</span></div><h1>Good morning, {firstName} <span className="wave">✳</span></h1><p>{active === 'Overview' ? greeting[role] : `${active} · Your learning journey, all in one place.`}</p></div><button className="date-button"><CalendarDays size={16}/> This week <ChevronDown size={15}/></button></div>
         {active !== 'Overview' && <div className="section-notice"><Sparkles size={18}/><div><strong>{active}</strong><span>This section is ready for you. Explore your learning dashboard below.</span></div><button onClick={() => setActive('Overview')}>Back to overview <ArrowRight size={15}/></button></div>}
         <section className="hero-card"><div className="hero-copy"><div className="live-pill"><span/>{role === 'Student' ? 'YOUR NEXT CLASS' : role === 'Parent' ? 'FAMILY LEARNING SNAPSHOT' : 'TODAY IN YOUR CLASSROOM'}</div><h2>{role === 'Student' ? <>Mathematics<br/>with Ms. Olivia</> : role === 'Parent' ? <>A bright week<br/>for the Morgan family</> : <>Your classroom<br/>is ready, Olivia</>}</h2><p>{role === 'Student' ? 'Algebra · Linear equations' : role === 'Parent' ? 'Maya and Leo are making steady progress' : '3 classes · 24 students · 5 items to review'}</p><div className="class-meta"><span><Clock3 size={15}/>{role === 'Student' ? '10:30 AM – 11:15 AM' : role === 'Parent' ? '2 children enrolled' : 'Next class · 9:30 AM'}</span><span className="meta-divider"/><span>{role === 'Student' ? 'Room 3B · Live online' : role === 'Parent' ? 'All attendance up to date' : 'Year 8 · Mathematics'}</span></div><button className="join-button" onClick={() => setNotice(true)}>{role === 'Student' ? <><Play size={15} fill="currentColor"/> Join classroom</> : role === 'Parent' ? <><Users size={15}/> View family overview</> : <><FileText size={15}/> Open teacher workspace</>} <ArrowRight size={16}/></button></div><div className="hero-art" aria-hidden="true"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="float-card card-a"><span>{role === 'Teacher' ? '24 students' : role === 'Parent' ? '96% attendance' : 'y = mx + b'}</span></div><div className="float-card card-b"><span>✳</span> {role === 'Parent' ? 'Growing every day!' : role === 'Teacher' ? 'You’ve got this!' : 'Let’s learn!'}</div><div className="hero-spark spark-a">✦</div><div className="hero-spark spark-b">✧</div><div className="hero-blob"><GraduationCap size={66}/></div></div><div className="hero-index">01 <span>/ 03</span><button aria-label="Previous item"><ChevronLeft size={15}/></button><button aria-label="Next item"><ChevronRight size={15}/></button></div></section>
         <div className="stats-grid">{role === 'Student' ? <><Stat icon={<BookOpen/>} tint="purple" label="Enrolled courses" value={String(enrolledCourses.length).padStart(2, '0')} change="On track"/><Stat icon={<Check/>} tint="green" label="Tasks completed" value="18" change="+4 this week"/><Stat icon={<Activity/>} tint="orange" label="Learning streak" value="12 days" change="You’re on fire!"/><Stat icon={<Clock3/>} tint="blue" label="Learning time" value="8.5 hrs" change="+2.5 hrs this week"/></> : role === 'Parent' ? <><Stat icon={<Users/>} tint="purple" label="Children enrolled" value="02" change="Both active this week"/><Stat icon={<Check/>} tint="green" label="Average attendance" value="96%" change="Above school average"/><Stat icon={<Activity/>} tint="orange" label="Course progress" value="78%" change="+6% this month"/><Stat icon={<MessageCircle/>} tint="blue" label="Teacher updates" value="03" change="1 new message"/></> : <><Stat icon={<Users/>} tint="purple" label="Students in your classes" value="24" change="Across 3 courses"/><Stat icon={<FileText/>} tint="green" label="To review" value="05" change="Due this week"/><Stat icon={<Check/>} tint="orange" label="Graded this week" value="32" change="+8 from last week"/><Stat icon={<Activity/>} tint="blue" label="Class engagement" value="87%" change="Up 5% this month"/></>}</div>
