@@ -9,6 +9,9 @@
     "directory": ".open-next/assets",
     "binding": "ASSETS"
   },
+  "d1_databases": [
+    { "binding": "TUTORPULSE_DB", "database_name": "tutorpulse-db", "database_id": "6c06d4c4-01e6-4fdf-80d7-5a08cabd6c20" }
+  ],
   "observability": {
     "enabled": true
   }

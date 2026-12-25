@@ -36,6 +36,7 @@
     "app/**/*.tsx",
     "src/**/*.ts",
     "src/**/*.tsx",
+    "cloudflare-env.d.ts",
     ".next/dev/types/**/*.ts"
   ],
   "exclude": [
