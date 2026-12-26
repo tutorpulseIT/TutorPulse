@@ -1,0 +1,18 @@
+export type Role = 'Student' | 'Parent' | 'Teacher' | 'Admin'
+export type CurrentUser = {
+  id: string
+  name: string
+  email: string
+  role: Role
+  phone: string | null
+  avatarFileId: string | null
+  onboardingStep: number
+  onboarded: boolean
+  notificationPrefs: Record<string, boolean>
+  unreadNotifications: number
+}
+export type Page<T> = { items: T[]; page: number; pageSize: number; total: number; pages: number }
+export type PublicSettings = { name: string; description: string; supportEmail: string; logoFileId: string | null; registration: { Student: boolean; Teacher: boolean; Parent: boolean } }
+
+export const roleHome: Record<Role, string> = { Student: '/student/dashboard', Teacher: '/teacher/dashboard', Parent: '/parent/dashboard', Admin: '/admin/dashboard' }
+export const roleOnboarding: Partial<Record<Role, string>> = { Student: '/student/onboarding', Teacher: '/teacher/onboarding', Parent: '/parent/onboarding' }

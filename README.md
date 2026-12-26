@@ -1,113 +1,72 @@
-# Tutor Pulse
+# TutorPulse
 
-Tutor Pulse is a full-stack learning platform for students, parents, teachers, and administrators. It provides role-based learning workspaces, course discovery, enrollments, authentication, and a Cloudflare-ready API backed by D1.
+A learning management system with five connected areas: a public site, and portals for students, teachers, parents and administrators.
 
-## Live deployment
+- Live site: https://tutorpulse.tutorpulse-it.workers.dev/ (uses the PostgreSQL database on the owner's computer: see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md))
+- Audit of the original app: [docs/TUTORPULSE_AUDIT.md](docs/TUTORPULSE_AUDIT.md)
+- Page checklist, decisions and known limitations: [docs/TUTORPULSE_IMPLEMENTATION_PLAN.md](docs/TUTORPULSE_IMPLEMENTATION_PLAN.md)
+- Tests: [docs/TESTING.md](docs/TESTING.md)
 
-- Application: https://tutorpulse.tutorpulse-it.workers.dev/
-- API health: https://tutorpulse.tutorpulse-it.workers.dev/api/backend/health
-- Repository: https://github.com/tutorpulseIT/TutorPulse
+## Stack
 
-## Technology
-
-- Next.js App Router and React
-- TypeScript
-- Cloudflare Workers with OpenNext
-- Cloudflare D1 SQLite database
-- JWT authentication with bcrypt password hashing
-- Responsive role-based workspaces
-
-## Features
-
-- Student, Parent, Teacher, and Admin roles
-- Registration and sign-in through the D1 API
-- Personalized dashboard identity based on the authenticated account
-- Course catalog and student enrollment flow
-- User-specific enrollment persistence
-- Interactive search, notifications, account menu, workspace navigation, and sign-out
-- Cloudflare health, course, authentication, and enrollment endpoints
-
-## Project structure
-
-```text
-app/                    Next.js routes and server API handlers
-app/api/backend/        D1-backed API routes
-src/                    React application screens and styles
-db/d1-schema.sql        D1 schema and initial course data
-wrangler.jsonc          Cloudflare Worker and D1 configuration
-DEPLOYMENT.md           Cloudflare deployment checklist
-```
+Next.js 16 (App Router), React 19, TypeScript, plain CSS, PostgreSQL (`pg`), Zod, bcrypt. Deployed to Cloudflare Workers with OpenNext.
 
 ## Run locally
 
-Requirements:
-
-- Node.js 22.19.0 or newer
-- npm
-
-Install dependencies and start the development server:
+You need Node.js 22.19 or newer and PostgreSQL 17 or newer.
 
 ```powershell
 npm ci
+Copy-Item .env.example .env.local     # skip if you already have .env.local
+# Create an empty PostgreSQL database, then set DATABASE_URL in .env.local
+npm run db:migrate
+node scripts/create-admin.mjs "Your Name" you@example.com
 npm run dev
 ```
 
-Open `http://localhost:3000`.
+Open http://localhost:3000. Students, teachers and parents register on the site. Admins cannot: use `admin:create`, which prints a password once.
 
-For local environment configuration, copy `.env.example` to `.env.local` and set a strong `AUTH_SECRET`. The deployed application uses Cloudflare D1 through the `TUTORPULSE_DB` binding.
+To run the faster production build instead of the development server, use `npm run build` and then `npm start`.
 
-## Useful commands
+## Environment variables
 
-```powershell
-npm run dev          # Start local development
-npm run typecheck    # Run TypeScript validation
-npm run lint         # Run ESLint
-npm run build        # Create a production Next.js build
-npm run check        # Run the project validation gate
-npm run cf:preview   # Build and preview the Cloudflare Worker
-npm run cf:deploy    # Build and deploy to Cloudflare
-```
-
-## API endpoints
-
-All endpoints are served under `/api/backend`.
-
-| Method | Endpoint | Purpose |
+| Variable | Needed | Purpose |
 | --- | --- | --- |
-| GET | `/api/backend/health` | Verify API and D1 availability |
-| GET | `/api/backend/courses` | List approved courses |
-| POST | `/api/backend/auth/register` | Create a Student, Parent, or Teacher account |
-| POST | `/api/backend/auth/login` | Authenticate an account and return a token |
-| GET | `/api/backend/enrollments` | List enrollments for the authenticated user |
-| POST | `/api/backend/enrollments` | Create an enrollment for the authenticated user |
+| `DATABASE_URL` | Yes, unless Hyperdrive is bound | PostgreSQL connection |
+| `DATABASE_NAME` | No | Replaces the database name in `DATABASE_URL` |
+| `DATABASE_SSL` | Remote databases | `true` to use TLS |
+| `DATABASE_SSL_ALLOW_SELF_SIGNED` | No | `true` accepts a self-signed certificate |
+| `APP_URL` | For reset email | Public address, such as `https://example.com` |
+| `RESEND_API_KEY`, `EMAIL_FROM` | For reset email | Resend credentials and sender |
 
-Authenticated requests use:
+## Commands
 
-```http
-Authorization: Bearer <token>
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` / `build` / `start` | Develop, build, serve the build |
+| `npm run lint` / `typecheck` / `check` | Checks. `check` runs lint, the legacy API build and the production build |
+| `npm run db:status` / `db:migrate` | Show or apply migrations |
+| `npm run admin:create` | Create an Admin, or replace an Admin's password with `--reset` |
+| `npm run db:import-d1` | Copy data from the old D1 database |
+| `npm test` / `test:e2e` / `test:worker` | API, browser and Worker-runtime tests |
+
+## How roles work together
+
+1. A **teacher** builds a course (details, curriculum, assignments, quizzes) and submits it for review.
+2. An **admin** approves it, asks for changes or rejects it. Approved courses appear in the catalog.
+3. A **student** enrolls. Free courses open at once; paid courses open when an admin confirms the payment.
+4. The student takes lessons, submits assignments and takes quizzes. The teacher grades and gives feedback.
+5. Finishing every requirement issues a certificate that anyone can verify by its code.
+6. A **parent** asks to link to a child. After the student approves, the parent sees that child's progress and can message their teachers.
+
+## Structure
+
+```text
+app/              Pages: (public), student, teacher, parent, admin
+app/api/backend/  The single API entry point
+server/           API routes, authorization, database access
+components/ lib/  Shared interface and client code
+db/migrations/    PostgreSQL migrations, applied in name order
+scripts/ tests/   Tooling and tests
+legacy/ backend/  Earlier app and Express API, not used by this app
 ```
-
-## Database
-
-The Cloudflare D1 database is configured in [wrangler.jsonc](./wrangler.jsonc). Apply the schema in [db/d1-schema.sql](./db/d1-schema.sql) when provisioning a new environment.
-
-The schema includes users, courses, and enrollments. Change seeded account passwords before production use and never commit production secrets.
-
-## Cloudflare deployment
-
-1. Install dependencies with `npm ci`.
-2. Authenticate with `npx wrangler login`.
-3. Provision or select the D1 database.
-4. Apply [db/d1-schema.sql](./db/d1-schema.sql).
-5. Set the production `AUTH_SECRET` in Cloudflare Worker secrets.
-6. Run `npm run cf:deploy`, or push to the connected `main` branch for an automatic deployment.
-7. Verify `/api/backend/health` and the application URL.
-
-See [DEPLOYMENT.md](./DEPLOYMENT.md) for the complete checklist.
-
-## Security notes
-
-- Keep `.env.local`, database credentials, and `AUTH_SECRET` private.
-- Use a unique, long production `AUTH_SECRET`.
-- Replace all seeded credentials before launch.
-- Review and configure payment, email, and other optional integrations separately before enabling them in production.

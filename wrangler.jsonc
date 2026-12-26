@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "tutor-pulse-web",
+  "name": "tutorpulse",
   "main": ".open-next/worker.js",
   "upload_source_maps": true,
   "compatibility_date": "2026-12-25",
@@ -9,6 +9,11 @@
     "directory": ".open-next/assets",
     "binding": "ASSETS"
   },
+  "hyperdrive": [
+    { "binding": "HYPERDRIVE", "id": "61cb8b9266a34119bdf3f94e38cccea1", "localConnectionString": "postgres://user:password@localhost:5432/database" }
+  ],
+  "placement": { "region": "aws:ap-south-1" },
+  "vars": { "APP_URL": "https://tutorpulse.tutorpulse-it.workers.dev" },
   "d1_databases": [
     { "binding": "TUTORPULSE_DB", "database_name": "tutorpulse-db", "database_id": "6c06d4c4-01e6-4fdf-80d7-5a08cabd6c20" }
   ],

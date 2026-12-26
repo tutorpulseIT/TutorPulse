@@ -98,6 +98,32 @@ app.patch('/api/courses/:id/status', requireAuth, requireRole('Admin'), async (r
 app.post('/api/enrollments', requireAuth, async (req, res) => { const parsed = z.object({ courseId: z.string(), studentId: z.string().optional() }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ error: 'courseId is required.' }); const user: User = res.locals.user; const studentId = user.role === 'Student' ? user.id : parsed.data.studentId; if (!studentId) return res.status(400).json({ error: 'A studentId is required for this account.' }); if (demoMode) { const enrollment: Enrollment = { id: crypto.randomUUID(), courseId: parsed.data.courseId, studentId, parentId: user.role === 'Parent' ? user.id : undefined, paymentStatus: 'pending' }; enrollments.push(enrollment); return res.status(201).json({ enrollment }) } const result = await query('INSERT INTO enrollments (course_id,student_id,parent_id) VALUES ($1,$2,$3) RETURNING *', [parsed.data.courseId, studentId, user.role === 'Parent' ? user.id : null]); return res.status(201).json({ enrollment: result?.rows[0] }) })
 app.get('/api/enrollments', requireAuth, async (req, res) => { const user: User = res.locals.user; if (demoMode) return res.json({ enrollments: enrollments.filter(item => user.role === 'Admin' || item.studentId === user.id || item.parentId === user.id) }); const result = await query('SELECT e.*, c.title AS course_name FROM enrollments e JOIN courses c ON c.id=e.course_id WHERE e.student_id=$1 OR e.parent_id=$1', [user.id]); return res.json({ enrollments: result?.rows || [] }) })
 
+app.get('/api/student/dashboard', requireAuth, requireRole('Student'), async (_req, res) => {
+  const user: User = res.locals.user
+  if (demoMode) {
+    const studentEnrollments = enrollments.filter(item => item.studentId === user.id)
+    const enrolledIds = new Set(studentEnrollments.map(item => item.courseId))
+    const toDashboardCourse = (course: Course, enrolled: boolean) => ({ id: course.id, title: course.title, description: course.description, instructor: users.find(item => item.id === course.teacherId)?.name || 'TutorPulse instructor', progress: 0, completedLessons: 0, totalLessons: 0, currentModule: null, lastAccessedLesson: null, lastAccessedAt: null, enrolled })
+    const activeCourses = courses.filter(course => enrolledIds.has(course.id)).map(course => toDashboardCourse(course, true))
+    const recommendedCourses = courses.filter(course => course.status === 'approved' && !enrolledIds.has(course.id)).map(course => toDashboardCourse(course, false))
+    return res.json({ stats: { enrolledCourses: activeCourses.length, completedCourses: 0, learningHours: 0, averageScore: null }, activeCourses, recommendedCourses, weeklyActivity: [], upcomingTasks: [], learningGoal: { targetHours: 0, completedHours: 0, remainingHours: 0 }, achievements: [], recentActivity: [] })
+  }
+  const result = await query<{
+    id: string; title: string; description: string; teacher_name: string | null; enrolled: boolean
+  }>(`SELECT c.id, c.title, c.description, teacher.name AS teacher_name, true AS enrolled
+      FROM enrollments e JOIN courses c ON c.id=e.course_id LEFT JOIN users teacher ON teacher.id=c.teacher_id
+      WHERE e.student_id=$1 AND c.status='approved'
+      ORDER BY e.created_at DESC`, [user.id])
+  const recommended = await query<{ id: string; title: string; description: string; teacher_name: string | null }>(`SELECT c.id, c.title, c.description, teacher.name AS teacher_name
+      FROM courses c LEFT JOIN users teacher ON teacher.id=c.teacher_id
+      WHERE c.status='approved' AND NOT EXISTS (SELECT 1 FROM enrollments e WHERE e.course_id=c.id AND e.student_id=$1)
+      ORDER BY c.created_at DESC LIMIT 6`, [user.id])
+  const mapCourse = (course: { id: string; title: string; description: string; teacher_name: string | null }, enrolled: boolean) => ({ id: course.id, title: course.title, description: course.description, instructor: course.teacher_name || 'TutorPulse instructor', progress: 0, completedLessons: 0, totalLessons: 0, currentModule: null, lastAccessedLesson: null, lastAccessedAt: null, enrolled })
+  const activeCourses = (result?.rows || []).map(course => mapCourse(course, true))
+  const recommendedCourses = (recommended?.rows || []).map(course => mapCourse(course, false))
+  return res.json({ stats: { enrolledCourses: activeCourses.length, completedCourses: 0, learningHours: 0, averageScore: null }, activeCourses, recommendedCourses, weeklyActivity: [], upcomingTasks: [], learningGoal: { targetHours: 0, completedHours: 0, remainingHours: 0 }, achievements: [], recentActivity: [] })
+})
+
 app.post('/api/payments/checkout', requireAuth, async (req, res) => { const parsed = z.object({ courseId: z.string(), enrollmentId: z.string().optional() }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ error: 'courseId is required.' }); const course = courses.find(item => item.id === parsed.data.courseId); if (demoMode || !stripe) return res.json({ mode: 'demo', checkoutUrl: `${process.env.FRONTEND_ORIGIN || 'http://localhost:3000'}/?payment=demo-success&course=${encodeURIComponent(course?.title || parsed.data.courseId)}` }); if (!course) return res.status(404).json({ error: 'Course not found.' }); const session = await stripe.checkout.sessions.create({ mode: 'payment', line_items: [{ price_data: { currency: 'inr', product_data: { name: course.title }, unit_amount: course.priceCents }, quantity: 1 }], success_url: process.env.STRIPE_SUCCESS_URL || 'http://localhost:3000/?payment=success', cancel_url: process.env.STRIPE_CANCEL_URL || 'http://localhost:3000/?payment=cancelled', metadata: { courseId: course.id, enrollmentId: parsed.data.enrollmentId || '' } }); return res.json({ mode: 'stripe', checkoutUrl: session.url }) })
 app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), async (req, res) => { if (!stripe || !process.env.STRIPE_WEBHOOK_SECRET) return res.json({ received: true, mode: 'demo' }); try { const event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'] as string, process.env.STRIPE_WEBHOOK_SECRET); if (event.type === 'checkout.session.completed') { const session = event.data.object as Stripe.Checkout.Session; if (session.metadata?.enrollmentId && pool) await query('UPDATE enrollments SET payment_status=\'paid\', stripe_session_id=$1 WHERE id=$2', [session.id, session.metadata.enrollmentId]) } return res.json({ received: true }) } catch { return res.status(400).send('Invalid Stripe signature') } })
 
