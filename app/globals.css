@@ -156,3 +156,6 @@ p a:not(.btn), .alert a:not(.btn) { text-decoration: underline; }
 @media (max-width: 680px) { .topbar-search { display: none; } .banner { padding: 20px 16px; } .resume { padding: 16px; } }
 @media (max-width: 1000px) { .site-links { gap: 0; } .site-links a, .site-category-btn { padding: 8px; } }
 @media (max-width: 900px) { .site-categories { display: none; } .hero-art { display: none; } }
+
+.request-card { border-color: #f3cf8e; background: linear-gradient(var(--warning-soft), var(--surface) 96px); }
+.nav-count { margin-left: auto; } .todo-mark { color: var(--warning-text); }

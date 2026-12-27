@@ -10,7 +10,7 @@ const reasons = [
   { icon: Route, title: 'A clear next step', text: 'Pick up at the lesson you left, with progress saved as you go.' },
   { icon: ClipboardCheck, title: 'Feedback that counts', text: 'Assignments are reviewed by your teacher, and quizzes are scored the moment you submit.' },
   { icon: BarChart3, title: 'Progress you can check', text: 'Every chart is drawn from work you actually did, by course and by week.' },
-  { icon: ShieldCheck, title: 'Private by default', text: 'Parents see a child’s record only after the student approves the link.' },
+  { icon: ShieldCheck, title: 'Private by default', text: 'Parents and students connect only when the other side approves.' },
 ]
 const facts = [
   { icon: Eye, text: 'Browse every course without an account' },
@@ -21,7 +21,8 @@ const faqs = [
   ['Do I need an account to look around?', 'No. You can browse every published course and its curriculum. You only need an account to enroll.'],
   ['What does it cost?', 'Each course shows its own price, and teachers can also publish free courses. For paid courses, we confirm payment with you before the course opens.'],
   ['How do certificates work?', 'You receive one when you meet a course’s completion requirements. Each has its own code that anyone can check on this site.'],
-  ['Can a parent see everything a student does?', 'Only after the student approves the request. Parents can then see progress, assignments and grades, but cannot change anything.'],
+  ['My child has no email address. Can they join?', 'Yes. Create a parent account, open My Children, and create an account for your child with a username and password.'],
+  ['Can a parent see everything a student does?', 'Only once they are connected. Parents can then see progress, assignments and grades, and enroll their child in courses. They cannot change a student’s work.'],
   ['Can I teach here?', 'Yes. Register as a teacher, build your course and submit it. It may be reviewed before it is published.'],
 ]
 

@@ -1,4 +1,4 @@
-// Runs API or browser tests against a throwaway database. Usage: node scripts/test.mjs api|e2e [file prefix] [--dev | --worker] [--keep]
+// Runs API or browser tests against a throwaway database. Usage: node scripts/test.mjs api|e2e|controls [file prefix] [--dev | --worker] [--keep]
 // --worker tests the built Cloudflare Worker (run `npx opennextjs-cloudflare build` first).
 import { spawn } from 'node:child_process'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,7 +10,7 @@ import { connectionConfig, loadEnv, root } from './env.mjs'
 import { migrate } from './migrate.mjs'
 
 loadEnv()
-const suite = process.argv[2] === 'e2e' ? 'e2e' : 'api'
+const suite = ['e2e', 'controls'].includes(process.argv[2]) ? process.argv[2] : 'api'
 const only = process.argv[3]?.startsWith('--') ? undefined : process.argv[3]
 const database = `tutorpulse_test_${suite}`
 const admin = new pg.Client(connectionConfig('postgres'))

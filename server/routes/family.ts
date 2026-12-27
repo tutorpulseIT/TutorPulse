@@ -1,11 +1,11 @@
 import { z } from 'zod'
 import { one, rows, run, transaction } from '../db'
 import { ApiError, field, notFound, type Context, type Router } from '../http'
-import { assertLinkedChild, notify } from '../services'
-import { rateLimit } from '../auth'
+import { assertLinkedChild, enroll, getSettings, notify } from '../services'
+import { hashPassword, rateLimit } from '../auth'
 import { analytics, courseModules, ensureReminders, overview, studentAnnouncements, studentAssignments, studentCourses, studentQuizzes, studentResults } from '../academic'
 
-const childSummary = (parentId: string) => rows<{ id: string }>(`SELECT u.id, u.name, u.avatar_file_id AS "avatarFileId", p.education_level AS "educationLevel", l.id AS "linkId",
+const childSummary = (parentId: string) => rows<{ id: string }>(`SELECT u.id, u.name, u.avatar_file_id AS "avatarFileId", p.education_level AS "educationLevel", l.id AS "linkId", CASE WHEN u.managed_by = $1 THEN u.username END AS username, u.managed_by IS NOT DISTINCT FROM $1::uuid AS managed,
   (SELECT count(*)::int FROM enrollments e WHERE e.student_id = u.id AND e.status IN ('active', 'completed')) AS "courseCount",
   COALESCE((SELECT round(100.0 * count(lp.completed_at) / NULLIF(count(*), 0))::int FROM enrollments e JOIN lessons x ON x.course_id = e.course_id LEFT JOIN lesson_progress lp ON lp.lesson_id = x.id AND lp.student_id = u.id WHERE e.student_id = u.id AND e.status IN ('active', 'completed')), 0) AS progress
   FROM parent_child_links l JOIN users u ON u.id = l.student_id LEFT JOIN student_profiles p ON p.user_id = u.id WHERE l.parent_id = $1 AND l.status = 'approved' ORDER BY u.name`, [parentId])
@@ -16,19 +16,67 @@ export function familyRoutes(router: Router) {
 
   add('GET', 'children', async context => {
     await ensureReminders(context.user)
-    return { children: await childSummary(context.user.id), requests: await rows(`SELECT id, student_email AS email, status, created_at AS "createdAt", responded_at AS "respondedAt" FROM parent_child_links WHERE parent_id = $1 AND status IN ('pending', 'rejected') ORDER BY created_at DESC LIMIT 20`, [context.user.id]) }
+    const [children, requests, incoming] = await Promise.all([
+      childSummary(context.user.id),
+      rows(`SELECT id, student_email AS email, status, created_at AS "createdAt", responded_at AS "respondedAt" FROM parent_child_links WHERE parent_id = $1 AND requested_by = 'parent' AND status IN ('pending', 'rejected') ORDER BY created_at DESC LIMIT 20`, [context.user.id]),
+      rows(`SELECT l.id, u.name, u.email, l.created_at AS "createdAt" FROM parent_child_links l JOIN users u ON u.id = l.student_id AND u.is_active WHERE l.requested_by = 'student' AND l.status = 'pending' AND l.parent_email = lower($1) ORDER BY l.created_at DESC`, [context.user.email]),
+    ])
+    return { children, requests, incoming }
   })
   add('POST', 'children', async context => {
     const { email } = await context.body(z.object({ email: field.email }))
     await rateLimit(`link:${context.user.id}`, 20, 3600)
-    if (email === context.user.email.toLowerCase()) throw new ApiError(400, "Enter your child's email address, not your own.", { email: "Enter your child's email address, not your own." })
+    if (email === context.user.email?.toLowerCase()) throw new ApiError(400, "Enter your child's email address, not your own.", { email: "Enter your child's email address, not your own." })
+    if (await one("SELECT 1 FROM parent_child_links WHERE requested_by = 'student' AND status = 'pending' AND student_email = $1 AND parent_email = lower($2)", [email, context.user.email])) throw new ApiError(409, 'This child has already asked to connect. Approve their request instead.', { email: 'This child has already asked to connect. Approve their request instead.' })
     const link = await one("INSERT INTO parent_child_links (parent_id, student_email) VALUES ($1, $2) ON CONFLICT (parent_id, student_email) WHERE status IN ('pending', 'approved') DO NOTHING RETURNING id", [context.user.id, email])
     if (!link) throw new ApiError(409, 'You already have a request or link for that email address.', { email: 'You already have a request or link for that email address.' })
     const student = await one<{ id: string }>("SELECT id FROM users WHERE lower(email) = $1 AND role = 'Student' AND is_active", [email])
-    if (student) await notify([student.id], { type: 'link', title: 'Family link request', body: `${context.user.name} asked to follow your learning. Approve only if you know them.`, link: '/student/settings#family' })
-    return { message: 'Request sent. If a student account uses that email, the student can approve it from their settings.' }
+    if (student) await notify([student.id], { type: 'link', title: 'Family link request', body: `${context.user.name} asked to follow your learning. Approve only if you know them.`, link: '/student/family' })
+    return { message: 'Request sent. If a student account uses that email, the student can approve it from their dashboard.' }
+  })
+  add('POST', 'requests/:id', async context => {
+    const { decision } = await context.body(z.object({ decision: z.enum(['approve', 'reject']) }))
+    await transaction(async () => {
+      const request = await one<{ student_id: string; student_email: string }>("SELECT l.student_id, l.student_email FROM parent_child_links l JOIN users u ON u.id = l.student_id AND u.is_active WHERE l.id = $1 AND l.requested_by = 'student' AND l.status = 'pending' AND l.parent_email = lower($2) FOR UPDATE OF l", [context.params.id, context.user.email])
+      if (!request) throw notFound('Request')
+      if (decision === 'approve') await run("UPDATE parent_child_links SET status = 'revoked', responded_at = now() WHERE parent_id = $1 AND student_email = $2 AND status = 'pending'", [context.user.id, request.student_email])
+      await run("UPDATE parent_child_links SET status = $2, parent_id = CASE WHEN $2 = 'approved' THEN $3::uuid END, responded_at = now() WHERE id = $1", [context.params.id, decision === 'approve' ? 'approved' : 'rejected', context.user.id])
+      await notify([request.student_id], { type: 'link', title: decision === 'approve' ? 'Family link approved' : 'Family link denied', body: decision === 'approve' ? `${context.user.name} can now follow your learning.` : `Your request to ${context.user.email} was denied.`, link: '/student/family' })
+    })
+    return { ok: true }
+  })
+
+  // For children without an email address. The parent chooses the sign-in details and is linked at once.
+  add('POST', 'children/accounts', async context => {
+    const input = await context.body(z.object({
+      name: field.name, username: field.username, password: field.password, confirmPassword: z.string(), educationLevel: field.text('Education level', 80),
+      guardian: z.literal(true, { error: 'Confirm that you are the parent or guardian.' }),
+    }).refine(value => value.password === value.confirmPassword, { path: ['confirmPassword'], message: 'The passwords do not match.' }))
+    await rateLimit(`child-account:${context.user.id}`, 20, 3600)
+    if (!(await getSettings()).registration.Student) throw new ApiError(403, 'Student registration is currently closed.')
+    const hash = await hashPassword(input.password)
+    return transaction(async () => {
+      const child = await one<{ id: string }>("INSERT INTO users (name, username, password_hash, role, managed_by, onboarding_step, onboarding_completed_at) VALUES ($1, $2, $3, 'Student', $4, 3, now()) ON CONFLICT (username) DO NOTHING RETURNING id", [input.name, input.username, hash, context.user.id])
+      if (!child) throw new ApiError(409, 'That username is taken. Try another one.', { username: 'That username is taken. Try another one.' })
+      await run('INSERT INTO student_profiles (user_id, education_level) VALUES ($1, $2)', [child.id, input.educationLevel])
+      await run("INSERT INTO parent_child_links (parent_id, student_email, student_id, status, responded_at) VALUES ($1, $2, $3, 'approved', now())", [context.user.id, input.username, child.id])
+      return { child: { id: child.id, name: input.name, username: input.username } }
+    })
+  })
+  add('PUT', 'children/:id/password', async context => {
+    const input = await context.body(z.object({ password: field.password, confirmPassword: z.string() }).refine(value => value.password === value.confirmPassword, { path: ['confirmPassword'], message: 'The passwords do not match.' }))
+    await assertLinkedChild(context.user.id, context.params.id)
+    if (!await run('UPDATE users SET password_hash = $3, updated_at = now() WHERE id = $1 AND managed_by = $2', [context.params.id, context.user.id, await hashPassword(input.password)])) throw new ApiError(403, 'Your child manages the password for this account.')
+    await run('DELETE FROM sessions WHERE user_id = $1', [context.params.id])
+    return { ok: true }
+  })
+  add('POST', 'children/:id/enrollments', async context => {
+    const { courseId } = await context.body(z.object({ courseId: field.id }))
+    await assertLinkedChild(context.user.id, context.params.id)
+    return enroll(context.user, (await one<{ id: string; name: string }>('SELECT id, name FROM users WHERE id = $1', [context.params.id]))!, courseId)
   })
   add('DELETE', 'links/:id', async context => {
+    if (await one('SELECT 1 FROM parent_child_links l JOIN users u ON u.id = l.student_id WHERE l.id = $1 AND l.parent_id = $2 AND u.managed_by = $2', [context.params.id, context.user.id])) throw new ApiError(409, 'You look after this account, so it cannot be unlinked. Contact support to close it.')
     if (!await run("UPDATE parent_child_links SET status = 'revoked', responded_at = now() WHERE id = $1 AND parent_id = $2 AND status IN ('pending', 'approved')", [context.params.id, context.user.id])) throw notFound('Link')
     return { ok: true }
   })

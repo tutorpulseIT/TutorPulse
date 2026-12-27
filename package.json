@@ -20,6 +20,7 @@
     "db:import-d1": "node scripts/import-d1.mjs",
     "test": "node scripts/test.mjs api",
     "test:e2e": "node scripts/test.mjs e2e",
+    "test:controls": "node scripts/test.mjs controls",
     "test:worker": "node scripts/test.mjs api --worker",
     "check": "npm run lint && npm run api:build && npm run build",
     "cf:preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",

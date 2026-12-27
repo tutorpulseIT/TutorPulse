@@ -27,4 +27,6 @@ Each page is checked for console errors, failed requests, sideways scrolling and
 - Browsers other than Chrome.
 - Load beyond short local bursts.
 
-GitHub Actions runs `check`, `test` and `test:e2e` on every push and pull request.
+`npm run test:controls` follows every link and presses every button in the four signed-in areas.
+
+GitHub Actions runs `check`, `test`, `test:controls` and `test:e2e` on every push and pull request.

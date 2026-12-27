@@ -20,7 +20,7 @@ const series = (table: string, period: ReturnType<typeof range>, condition = 'tr
 
 type Report = { title: string; sql: string; filters: Array<'role' | 'course'> }
 const reports: Record<string, Report> = {
-  registrations: { title: 'User registrations', filters: ['role'], sql: `SELECT name AS "Name", email AS "Email", role AS "Role", CASE WHEN is_active THEN 'Active' ELSE 'Deactivated' END AS "Status", to_char(created_at, 'YYYY-MM-DD') AS "Registered" FROM users WHERE created_at >= $1::date AND created_at < $2::date + 1 AND ($3::text IS NULL OR role = $3) AND $4::uuid IS NULL ORDER BY created_at DESC` },
+  registrations: { title: 'User registrations', filters: ['role'], sql: `SELECT name AS "Name", COALESCE(email, username) AS "Email or username", role AS "Role", CASE WHEN is_active THEN 'Active' ELSE 'Deactivated' END AS "Status", to_char(created_at, 'YYYY-MM-DD') AS "Registered" FROM users WHERE created_at >= $1::date AND created_at < $2::date + 1 AND ($3::text IS NULL OR role = $3) AND $4::uuid IS NULL ORDER BY created_at DESC` },
   enrollments: { title: 'Course enrollments', filters: ['course'], sql: `SELECT u.name AS "Student", c.title AS "Course", t.name AS "Instructor", e.status AS "Status", to_char(e.created_at, 'YYYY-MM-DD') AS "Enrolled" FROM enrollments e JOIN users u ON u.id = e.student_id JOIN courses c ON c.id = e.course_id LEFT JOIN users t ON t.id = c.teacher_id WHERE e.created_at >= $1::date AND e.created_at < $2::date + 1 AND $3::text IS NULL AND ($4::uuid IS NULL OR c.id = $4) ORDER BY e.created_at DESC` },
   performance: { title: 'Academic performance', filters: ['course'], sql: `SELECT u.name AS "Student", c.title AS "Course", 'Quiz' AS "Type", q.title AS "Assessment", a.percent AS "Score %", to_char(a.submitted_at, 'YYYY-MM-DD') AS "Date" FROM quiz_attempts a JOIN quizzes q ON q.id = a.quiz_id JOIN courses c ON c.id = q.course_id JOIN users u ON u.id = a.student_id WHERE a.submitted_at >= $1::date AND a.submitted_at < $2::date + 1 AND $3::text IS NULL AND ($4::uuid IS NULL OR c.id = $4)
     UNION ALL SELECT u.name, c.title, 'Assignment', a.title, round(100 * s.marks / a.total_marks)::int, to_char(s.graded_at, 'YYYY-MM-DD') FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id JOIN courses c ON c.id = a.course_id JOIN users u ON u.id = s.student_id WHERE s.status = 'graded' AND s.graded_at >= $1::date AND s.graded_at < $2::date + 1 AND ($4::uuid IS NULL OR c.id = $4) ORDER BY 6 DESC` },
@@ -46,7 +46,7 @@ export function adminRoutes(router: Router) {
 
   add('GET', 'dashboard', async context => {
     const period = range(context)
-    const [stats, users, enrollments, recentUsers, recentCourses, activity] = await Promise.all([
+    const [stats, users, enrollments, recentUsers, recentCourses, activity, reviews] = await Promise.all([
       one(`SELECT count(*)::int AS users, count(*) FILTER (WHERE role = 'Student')::int AS students, count(*) FILTER (WHERE role = 'Teacher')::int AS teachers, count(*) FILTER (WHERE role = 'Parent')::int AS parents, count(*) FILTER (WHERE last_active_at > now() - interval '7 days')::int AS active,
         (SELECT count(*)::int FROM courses) AS courses, (SELECT count(*)::int FROM courses WHERE status = 'approved') AS published, (SELECT count(*)::int FROM courses WHERE status = 'pending') AS pending, (SELECT count(*)::int FROM enrollments WHERE status <> 'cancelled') AS enrollments, (SELECT count(*)::int FROM enrollments WHERE status = 'pending') AS "pendingEnrollments", (SELECT count(*)::int FROM contact_requests WHERE status = 'open') AS "openSupport",
         (SELECT round(100.0 * count(*) FILTER (WHERE status = 'completed') / NULLIF(count(*), 0))::int FROM enrollments WHERE status IN ('active', 'completed')) AS "completionRate" FROM users`),
@@ -54,30 +54,31 @@ export function adminRoutes(router: Router) {
       rows('SELECT id, name, role, created_at AS "createdAt" FROM users ORDER BY created_at DESC LIMIT 5'),
       rows('SELECT c.id, c.title, c.status, c.created_at AS "createdAt", t.name AS instructor FROM courses c LEFT JOIN users t ON t.id = c.teacher_id ORDER BY c.created_at DESC LIMIT 5'),
       rows('SELECT id, actor_name AS "actorName", action, target_label AS "targetLabel", created_at AS "createdAt" FROM audit_logs ORDER BY created_at DESC LIMIT 6'),
+      rows(`SELECT c.id, c.title, c.submitted_at AS "submittedAt", t.name AS instructor, k.name AS category, (SELECT count(*)::int FROM lessons l WHERE l.course_id = c.id) AS "lessonCount" FROM courses c LEFT JOIN users t ON t.id = c.teacher_id LEFT JOIN categories k ON k.id = c.category_id WHERE c.status = 'pending' ORDER BY c.submitted_at LIMIT 5`),
     ])
-    return { stats, users, enrollments, recentUsers, recentCourses, activity, period }
+    return { stats, users, enrollments, recentUsers, recentCourses, activity, reviews, period }
   })
 
   add('GET', 'users', async context => {
     const page = context.page(15)
     const status = context.choice('status', ['active', 'inactive'] as const)
-    return paged(await rows<{ total: number }>(`SELECT u.id, u.name, u.email, u.role, u.is_active AS "isActive", u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt", u.avatar_file_id AS "avatarFileId", sp.education_level AS "educationLevel", tp.expertise,
+    return paged(await rows<{ total: number }>(`SELECT u.id, u.name, COALESCE(u.email, u.username) AS email, u.role, u.is_active AS "isActive", u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt", u.avatar_file_id AS "avatarFileId", sp.education_level AS "educationLevel", tp.expertise,
       (SELECT count(*)::int FROM enrollments e WHERE e.student_id = u.id AND e.status IN ('active', 'completed')) AS "enrollmentCount",
       (SELECT count(*)::int FROM courses c WHERE c.teacher_id = u.id) AS "courseCount", (SELECT count(*)::int FROM courses c WHERE c.teacher_id = u.id AND c.status = 'approved') AS "publishedCount",
       (SELECT count(DISTINCT e.student_id)::int FROM enrollments e JOIN courses c ON c.id = e.course_id WHERE c.teacher_id = u.id AND e.status IN ('active', 'completed')) AS "studentCount",
       (SELECT count(*)::int FROM parent_child_links l WHERE l.parent_id = u.id AND l.status = 'approved') AS "childCount", (SELECT count(*)::int FROM parent_child_links l WHERE l.parent_id = u.id AND l.status = 'pending') AS "pendingLinks", count(*) OVER ()::int AS total
       FROM users u LEFT JOIN student_profiles sp ON sp.user_id = u.id LEFT JOIN teacher_profiles tp ON tp.user_id = u.id
-      WHERE ($1::text IS NULL OR u.name ILIKE $1 OR u.email ILIKE $1) AND ($2::text IS NULL OR u.role = $2) AND ($3::text IS NULL OR u.is_active = ($3 = 'active')) ORDER BY u.created_at DESC, u.id LIMIT $4 OFFSET $5`, [like(context.text('q')), context.choice('role', roles), status, page.size, page.offset]), page)
+      WHERE ($1::text IS NULL OR u.name ILIKE $1 OR COALESCE(u.email, u.username) ILIKE $1) AND ($2::text IS NULL OR u.role = $2) AND ($3::text IS NULL OR u.is_active = ($3 = 'active')) ORDER BY u.created_at DESC, u.id LIMIT $4 OFFSET $5`, [like(context.text('q')), context.choice('role', roles), status, page.size, page.offset]), page)
   })
   add('GET', 'users/:id', async context => {
-    const user = await one<{ id: string; role: string }>(`SELECT u.id, u.name, u.email, u.role, u.phone, u.is_active AS "isActive", u.avatar_file_id AS "avatarFileId", u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt", u.onboarding_completed_at AS "onboardedAt", sp.education_level AS "educationLevel", tp.biography, tp.expertise, tp.subjects, tp.experience_years AS "experienceYears", tp.qualifications
+    const user = await one<{ id: string; role: string }>(`SELECT u.id, u.name, u.email, u.username, u.role, u.phone, u.is_active AS "isActive", u.avatar_file_id AS "avatarFileId", u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt", u.onboarding_completed_at AS "onboardedAt", sp.education_level AS "educationLevel", tp.biography, tp.expertise, tp.subjects, tp.experience_years AS "experienceYears", tp.qualifications
       FROM users u LEFT JOIN student_profiles sp ON sp.user_id = u.id LEFT JOIN teacher_profiles tp ON tp.user_id = u.id WHERE u.id = $1`, [context.params.id])
     if (!user) throw notFound('User')
     return {
       user,
       courses: user.role === 'Student' ? await studentCourses(user.id) : user.role === 'Teacher' ? await rows("SELECT c.id, c.title, c.status, (SELECT count(*)::int FROM enrollments e WHERE e.course_id = c.id AND e.status IN ('active', 'completed')) AS \"enrollmentCount\" FROM courses c WHERE c.teacher_id = $1 ORDER BY c.updated_at DESC", [user.id]) : [],
       averages: user.role === 'Student' ? await averages(user.id) : null,
-      links: await rows(`SELECT l.id, l.status, l.created_at AS "createdAt", p.name AS "parentName", p.id AS "parentId", s.name AS "studentName", s.id AS "studentId", l.student_email AS "studentEmail" FROM parent_child_links l JOIN users p ON p.id = l.parent_id LEFT JOIN users s ON s.id = l.student_id WHERE l.parent_id = $1 OR l.student_id = $1 ORDER BY l.created_at DESC`, [user.id]),
+      links: await rows(`SELECT l.id, l.status, l.created_at AS "createdAt", COALESCE(p.name, l.parent_email) AS "parentName", p.id AS "parentId", s.name AS "studentName", s.id AS "studentId", l.student_email AS "studentEmail" FROM parent_child_links l LEFT JOIN users p ON p.id = l.parent_id LEFT JOIN users s ON s.id = l.student_id WHERE l.parent_id = $1 OR l.student_id = $1 ORDER BY l.created_at DESC`, [user.id]),
     }
   })
   add('PUT', 'users/:id/status', async context => {
@@ -144,15 +145,15 @@ export function adminRoutes(router: Router) {
   add('POST', 'courses/:id/review', async context => {
     const input = await context.body(z.object({ decision: z.enum(['approve', 'reject', 'request_changes']), note: field.optionalText('Note', 2000) }))
     if (input.decision !== 'approve' && input.note.length < 5) throw new ApiError(400, 'Explain the decision so the teacher knows what to do.', { note: 'Explain the decision so the teacher knows what to do.' })
-    const issues = input.decision === 'approve' ? await publishingIssues(context.params.id).catch(() => { throw notFound('Course') }) : []
-    if (issues.length) throw new ApiError(409, `This course is not ready: ${issues.join(' ')}`)
+    const issues = input.decision === 'approve' ? (await publishingIssues(context.params.id).catch(() => { throw notFound('Course') })).issues : []
+    if (issues.length) throw new ApiError(409, `This course is not ready: ${issues.map(issue => issue.text).join(' ')}`)
     const status = { approve: 'approved', reject: 'rejected', request_changes: 'changes_requested' }[input.decision]
     await transaction(async () => {
       const course = await one<{ title: string; teacher_id: string | null }>(`UPDATE courses SET status = $2, review_note = NULLIF($3, ''), reviewed_by = $4, reviewed_at = now(), published_at = CASE WHEN $2 = 'approved' THEN COALESCE(published_at, now()) ELSE published_at END, updated_at = now() WHERE id = $1 AND status = 'pending' RETURNING title, teacher_id`, [context.params.id, status, input.note, context.user.id])
       if (!course) throw new ApiError(409, 'This course is no longer waiting for review.')
       const action = { approve: 'approved', reject: 'rejected', request_changes: 'changes_requested' }[input.decision]
       await audit(context.user, `course.${action}`, { type: 'course', id: context.params.id, label: course.title }, input.note ? { note: input.note } : {})
-      if (course.teacher_id) await notify([course.teacher_id], { type: 'course', title: { approve: 'Course approved', reject: 'Course rejected', request_changes: 'Changes requested' }[input.decision], body: `${course.title}${input.note ? `: ${input.note}` : ' is now live.'}`, link: `/teacher/courses/${context.params.id}` })
+      if (course.teacher_id) await notify([course.teacher_id], { type: 'course', title: { approve: 'Course approved', reject: 'Course denied', request_changes: 'Changes requested' }[input.decision], body: `${course.title}${input.note ? `: ${input.note}` : ' is now live.'}`, link: `/teacher/courses/${context.params.id}` })
     })
     return { status }
   })
@@ -224,8 +225,8 @@ export function adminRoutes(router: Router) {
 
   add('GET', 'enrollments', async context => {
     const page = context.page(15)
-    return paged(await rows<{ total: number }>(`SELECT e.id, e.status, e.payment_status AS "paymentStatus", e.created_at AS "createdAt", e.completed_at AS "completedAt", u.id AS "studentId", u.name AS "studentName", u.email AS "studentEmail", c.id AS "courseId", c.title AS "courseTitle", c.price_cents AS "priceCents", t.name AS instructor, count(*) OVER ()::int AS total
-      FROM enrollments e JOIN users u ON u.id = e.student_id JOIN courses c ON c.id = e.course_id LEFT JOIN users t ON t.id = c.teacher_id WHERE ($1::text IS NULL OR u.name ILIKE $1 OR u.email ILIKE $1 OR c.title ILIKE $1) AND ($2::text IS NULL OR e.status = $2) AND ($3::uuid IS NULL OR c.id = $3) ORDER BY e.created_at DESC, e.id LIMIT $4 OFFSET $5`,
+    return paged(await rows<{ total: number }>(`SELECT e.id, e.status, e.payment_status AS "paymentStatus", e.created_at AS "createdAt", e.completed_at AS "completedAt", u.id AS "studentId", u.name AS "studentName", COALESCE(u.email, u.username) AS "studentEmail", c.id AS "courseId", c.title AS "courseTitle", c.price_cents AS "priceCents", t.name AS instructor, count(*) OVER ()::int AS total
+      FROM enrollments e JOIN users u ON u.id = e.student_id JOIN courses c ON c.id = e.course_id LEFT JOIN users t ON t.id = c.teacher_id WHERE ($1::text IS NULL OR u.name ILIKE $1 OR COALESCE(u.email, u.username) ILIKE $1 OR c.title ILIKE $1) AND ($2::text IS NULL OR e.status = $2) AND ($3::uuid IS NULL OR c.id = $3) ORDER BY e.created_at DESC, e.id LIMIT $4 OFFSET $5`,
     [like(context.text('q')), context.choice('status', ['pending', 'active', 'completed', 'cancelled']), context.uuid('course'), page.size, page.offset]), page)
   })
   add('PUT', 'enrollments/:id', async context => {

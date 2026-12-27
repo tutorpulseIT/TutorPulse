@@ -90,7 +90,7 @@ export function Stat({ label, value, note, icon, href }: { label: string; value:
 export type Tone = 'success' | 'warning' | 'error' | 'primary' | 'neutral'
 export function Badge({ tone = 'neutral', plain, children }: { tone?: Tone; plain?: boolean; children: ReactNode }) { return <span className={`badge ${tone} ${plain ? 'plain' : ''}`}>{children}</span> }
 const statusMap: Record<string, [string, Tone]> = {
-  draft: ['Draft', 'neutral'], pending: ['Pending', 'warning'], changes_requested: ['Changes requested', 'warning'], approved: ['Published', 'success'], published: ['Published', 'success'], rejected: ['Rejected', 'error'], archived: ['Archived', 'neutral'],
+  draft: ['Draft', 'neutral'], pending: ['Pending', 'warning'], changes_requested: ['Changes requested', 'warning'], approved: ['Published', 'success'], published: ['Published', 'success'], rejected: ['Denied', 'error'], archived: ['Archived', 'neutral'],
   active: ['Active', 'success'], completed: ['Completed', 'success'], cancelled: ['Cancelled', 'neutral'], submitted: ['Submitted', 'primary'], graded: ['Graded', 'success'], returned: ['Returned', 'warning'], overdue: ['Overdue', 'error'], open: ['Open', 'warning'], resolved: ['Resolved', 'success'], revoked: ['Removed', 'neutral'],
 }
 export function Status({ value, label }: { value: string; label?: string }) { const [text, tone] = statusMap[value] ?? [value, 'neutral']; return <Badge tone={tone}>{label ?? text}</Badge> }

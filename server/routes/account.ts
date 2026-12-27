@@ -7,9 +7,13 @@ import { adminIds, assertOwnFile, getSettings, notify } from '../services'
 import { ensureReminders } from '../academic'
 import type { CurrentUser, Role } from '../../lib/types'
 
-const loadCurrentUser = (id: string) => one<CurrentUser>(`SELECT id, name, email, role, phone, avatar_file_id AS "avatarFileId", onboarding_step AS "onboardingStep",
+const loadCurrentUser = (id: string) => one<CurrentUser>(`SELECT id, name, email, username, role, phone, avatar_file_id AS "avatarFileId", onboarding_step AS "onboardingStep",
   (onboarding_completed_at IS NOT NULL OR role = 'Admin') AS onboarded, notification_prefs AS "notificationPrefs",
-  (SELECT count(*)::int FROM notifications WHERE user_id = users.id AND read_at IS NULL) AS "unreadNotifications" FROM users WHERE id = $1`, [id])
+  (SELECT count(*)::int FROM notifications WHERE user_id = users.id AND read_at IS NULL) AS "unreadNotifications",
+  CASE role WHEN 'Student' THEN (SELECT count(*)::int FROM parent_child_links WHERE status = 'pending' AND requested_by = 'parent' AND student_email = lower(users.email))
+    WHEN 'Parent' THEN (SELECT count(*)::int FROM parent_child_links WHERE status = 'pending' AND requested_by = 'student' AND parent_email = lower(users.email))
+    WHEN 'Teacher' THEN (SELECT count(*)::int FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id JOIN courses c ON c.id = a.course_id WHERE c.teacher_id = users.id AND s.status = 'submitted')
+    ELSE (SELECT count(*)::int FROM courses WHERE status = 'pending') END AS waiting FROM users WHERE id = $1`, [id])
 
 export const notificationTypes: Record<Role, string[]> = {
   Student: ['assignment', 'quiz', 'grade', 'course', 'announcement', 'achievement', 'link'],
@@ -40,11 +44,11 @@ export function accountRoutes(router: Router) {
   })
 
   router.add('POST', 'auth/login', 'public', async context => {
-    const input = await context.body(z.object({ email: field.email, password: z.string({ error: 'Enter your password.' }).min(1, 'Enter your password.').max(200), remember: z.boolean().default(false) }))
+    const input = await context.body(z.object({ email: z.string({ error: 'Enter your email or username.' }).trim().toLowerCase().min(1, 'Enter your email or username.').max(255), password: z.string({ error: 'Enter your password.' }).min(1, 'Enter your password.').max(200), remember: z.boolean().default(false) }))
     await rateLimit(`login-ip:${context.ip}`, 60, 900)
     await rateLimit(`login:${input.email}`, 8, 900)
-    const user = await one<{ id: string; password_hash: string; is_active: boolean }>('SELECT id, password_hash, is_active FROM users WHERE lower(email) = $1', [input.email])
-    if (!await checkPassword(input.password, user?.password_hash) || !user) throw new ApiError(401, 'Email or password is incorrect.')
+    const user = await one<{ id: string; password_hash: string; is_active: boolean }>('SELECT id, password_hash, is_active FROM users WHERE lower(email) = $1 OR username = $1', [input.email])
+    if (!await checkPassword(input.password, user?.password_hash) || !user) throw new ApiError(401, 'Your email, username or password is incorrect.')
     if (!user.is_active) throw new ApiError(403, 'This account has been deactivated. Contact support for help.')
     await clearRateLimit(`login:${input.email}`)
     await startSession(context, user.id, input.remember)

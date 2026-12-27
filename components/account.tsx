@@ -51,7 +51,7 @@ function ProfileForm({ data }: { data: ProfileData }) {
   const [draft, setDraft] = useState(() => draftFrom(data))
   const save = useAction(async () => { setUser((await api<{ user: CurrentUser }>('account/profile', { method: 'PUT', body: draft })).user); toast('Profile saved.') })
   const edit = { draft, change: setDraft, errors: save.fields }
-  return <form className="stack" noValidate onSubmit={event => { event.preventDefault(); void save.run() }}><Card title="Personal information"><div className="stack-md"><BasicFields {...edit} /><TextField label="Email" value={data.user.email} disabled hint="Contact support to change your email address." /></div></Card>
+  return <form className="stack" noValidate onSubmit={event => { event.preventDefault(); void save.run() }}><Card title="Personal information"><div className="stack-md"><BasicFields {...edit} />{data.user.email ? <TextField label="Email" value={data.user.email} disabled hint="Contact support to change your email address." /> : <TextField label="Username" value={data.user.username ?? ''} disabled hint="You sign in with this." />}</div></Card>
     {draft.student && <Card title="Learning profile"><div className="stack"><StudentFields {...edit} /></div></Card>}{draft.teacher && <Card title="Professional profile"><div className="stack"><TeacherFields {...edit} /></div></Card>}
     {save.error && <Alert tone="error">{save.error}</Alert>}<div><Button type="submit" busy={save.busy}>Save profile</Button></div></form>
 }
@@ -79,7 +79,7 @@ export function PasswordCard() {
 export function AccountCard() {
   const { user, signOut } = useSession()
   const leave = useAction(signOut)
-  return <Card title="Account"><div className="spread"><div><div className="strong">{user?.email}</div><span className="muted small">{user?.role} account. To close your account, <Link href="/contact">contact support</Link>.</span></div><Button variant="secondary" busy={leave.busy} onClick={() => void leave.run()}>Sign out</Button></div>{leave.error && <Alert tone="error">{leave.error}</Alert>}</Card>
+  return <Card title="Account"><div className="spread"><div><div className="strong">{user?.email ?? user?.username}</div><span className="muted small">{user?.role} account. To close your account, <Link href="/contact">contact support</Link>.</span></div><Button variant="secondary" busy={leave.busy} onClick={() => void leave.run()}>Sign out</Button></div>{leave.error && <Alert tone="error">{leave.error}</Alert>}</Card>
 }
 
 type Notification = { id: string; type: string; title: string; body: string; link: string | null; readAt: string | null; createdAt: string }

@@ -5,6 +5,7 @@ import { ArrowRight, Award, BookOpen, CheckCircle2, ClipboardList, Clock, Compas
 import type { Overview } from '../../../lib/models'
 import { formatDate, formatMinutes, formatPercent, plural, useApi } from '../../../lib/client'
 import { useSession } from '../../../components/session'
+import { StudentRequests } from '../../../components/family'
 import { RecentActivity } from '../../../components/academic'
 import { CourseCard, type CourseSummary } from '../../../components/course'
 import { Banner, dueLabel, WeekCard } from '../../../components/dashboard'
@@ -16,7 +17,7 @@ export default function StudentDashboard() {
   const { user } = useSession()
   const dashboard = useApi<Overview & { recommended: CourseSummary[] }>('student/dashboard')
   const hello = `${greeting()}, ${user!.name.split(' ')[0]}`
-  return <div className="stack">
+  return <div className="stack"><StudentRequests />
     <Load from={dashboard} skeleton={<><h1 className="sr-only">{hello}</h1><Skeleton height={240} /><div className="grid-4"><Skeleton height={112} count={4} /></div><Skeleton height={280} /></>}>{data => {
       const active = data.courses.filter(course => course.status === 'active')
       const current = active.find(course => course.nextLessonId) ?? active[0]

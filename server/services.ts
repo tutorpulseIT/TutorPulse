@@ -1,4 +1,4 @@
-import { one, rows, run } from './db'
+import { one, rows, run, transaction } from './db'
 import { ApiError, notFound, type SessionUser } from './http'
 import type { PublicSettings } from '../lib/types'
 
@@ -46,6 +46,26 @@ export async function activeEnrollment(studentId: string, courseId: string) {
   const enrollment = await one<{ id: string; status: string }>("SELECT id, status FROM enrollments WHERE student_id = $1 AND course_id = $2 AND status IN ('active', 'completed')", [studentId, courseId])
   if (!enrollment) throw new ApiError(403, 'Enroll in this course to open it.')
   return enrollment
+}
+// Used by students for themselves and by parents for a linked child.
+export async function enroll(user: SessionUser, student: { id: string; name: string }, courseId: string) {
+  const byParent = user.role === 'Parent'
+  return transaction(async () => {
+    const course = await one<{ title: string; status: string; price_cents: number; enrollment_open: boolean; teacher_id: string | null }>('SELECT title, status, price_cents, enrollment_open, teacher_id FROM courses WHERE id = $1', [courseId])
+    if (!course || course.status !== 'approved') throw notFound('Course')
+    if (!course.enrollment_open) throw new ApiError(409, 'Enrollment for this course is closed.')
+    const free = course.price_cents === 0
+    const enrollment = await one<{ id: string; status: string }>(`INSERT INTO enrollments AS e (course_id, student_id, status, payment_status, parent_id) VALUES ($1, $2, $3, $4, $5)
+      ON CONFLICT (course_id, student_id) DO UPDATE SET parent_id = excluded.parent_id, status = CASE WHEN e.payment_status = 'paid' THEN 'active' ELSE excluded.status END WHERE e.status = 'cancelled' RETURNING id, status`, [courseId, student.id, free ? 'active' : 'pending', free ? 'paid' : 'pending', byParent ? user.id : null])
+    if (!enrollment) throw new ApiError(409, byParent ? `${student.name} is already enrolled in this course or waiting for payment confirmation.` : 'You are already enrolled in this course.')
+    if (enrollment.status === 'pending') await notify(await adminIds(), { type: 'enrollment', title: 'Paid enrollment to confirm', body: byParent ? `${user.name} asked to enroll ${student.name} in ${course.title}.` : `${student.name} asked to join ${course.title}.`, link: '/admin/enrollments?status=pending' })
+    else {
+      if (course.teacher_id) await notify([course.teacher_id], { type: 'enrollment', title: 'New enrollment', body: `${student.name} joined ${course.title}.`, link: `/teacher/students?course=${courseId}` })
+      if (!byParent) await notifyParents(student.id, { type: 'course', title: 'New course', body: `${student.name} enrolled in ${course.title}.`, link: `/parent/progress?child=${student.id}` })
+    }
+    if (byParent) await notify([student.id], { type: 'course', title: enrollment.status === 'active' ? `You can start ${course.title}` : `${course.title} is awaiting payment confirmation`, body: `${user.name} enrolled you in this course.`, link: enrollment.status === 'active' ? `/student/courses/${courseId}` : '/student/learning' })
+    return { enrollment }
+  })
 }
 export async function assertLinkedChild(parentId: string, studentId: string) {
   if (!await one("SELECT 1 FROM parent_child_links WHERE parent_id = $1 AND student_id = $2 AND status = 'approved'", [parentId, studentId])) throw notFound('Child')

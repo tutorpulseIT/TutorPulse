@@ -3,8 +3,8 @@
 import Link from 'next/link'
 import { use, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { CheckCircle2, Plus } from 'lucide-react'
-import type { Builder, BuilderCourse, Category } from '../../../../lib/models'
+import { CheckCircle2, ChevronRight, Circle, Plus, Send } from 'lucide-react'
+import type { Builder, BuilderCourse, Category, Check } from '../../../../lib/models'
 import { api, formatDateTime, formatPrice, plural, useAction, useApi, useQuery } from '../../../../lib/client'
 import { useCourseActions } from '../../../../components/teacher-courses'
 import { CurriculumEditor } from '../../../../components/curriculum-editor'
@@ -22,8 +22,11 @@ export default function CourseBuilderPage({ params }: { params: Promise<{ id: st
   return <Load from={course}>{data => <CourseBuilder data={data} reload={course.reload} />}</Load>
 }
 
+function CheckList({ items, courseId, optional }: { items: Check[]; courseId: string; optional?: boolean }) {
+  return <ul className="todo">{items.map(item => <li key={item.text}><Link href={`/teacher/courses/${courseId}?step=${item.step}`} scroll={false}><Circle size={16} aria-hidden className={optional ? 'muted' : 'todo-mark'} /><span className="grow small">{item.text}</span><ChevronRight size={16} aria-hidden /></Link></li>)}</ul>
+}
 function CourseBuilder({ data, reload }: { data: Data; reload: () => void }) {
-  const { course, modules, assignments, quizzes, issues, moderation } = data
+  const { course, modules, assignments, quizzes, issues, tips, moderation } = data
   const query = useQuery()
   const router = useRouter()
   const { toast } = useFeedback()
@@ -44,13 +47,18 @@ function CourseBuilder({ data, reload }: { data: Data; reload: () => void }) {
     setSaved(JSON.stringify(draft)); toast('Course saved.'); reload()
     if (next) query.set({ step: next })
   })
-  const publish = useAction(async () => { const { status } = await api<{ status: string }>(`teacher/courses/${course.id}/status`, { method: 'POST', body: { action: 'publish' } }); toast(status === 'pending' ? 'Submitted for review. You will be notified of the decision.' : 'Your course is live.'); reload() })
+  const publish = useAction(async () => {
+    if (dirty && !await save.run()) throw new Error('Your latest changes could not be saved. Check the details, then submit again.')
+    const { status } = await api<{ status: string }>(`teacher/courses/${course.id}/status`, { method: 'POST', body: { action: 'publish' } })
+    toast(status === 'pending' ? 'Submitted for review. You will be notified of the decision.' : 'Your course is live.'); reload()
+  })
+  const submitLabel = moderation ? 'Submit for review' : 'Publish course'
   const subjects = categories.data?.categories.find(item => item.id === draft.categoryId)?.subjects ?? []
   const error = (name: string) => save.fields[name]
   const saveRow = <>{save.error && <Alert tone="error">{save.error}</Alert>}<div className="row"><Button type="submit" busy={save.busy}>Save and continue</Button><Button variant="secondary" disabled={!dirty || save.busy} onClick={() => void save.run()}>Save</Button>{dirty && <span className="muted small">Unsaved changes</span>}</div></>
   const submit = (next: string) => (event: React.FormEvent) => { event.preventDefault(); void save.run(next) }
 
-  return <div className="stack"><PageHead crumbs={[{ label: 'My courses', href: '/teacher/courses' }]} title={course.title} text={`${plural(modules.flatMap(module => module.lessons).length, 'lesson')} · ${plural(course.enrollmentCount, 'enrollment')} · Updated ${formatDateTime(course.updatedAt)}`}><Status value={course.status} label={course.status === 'pending' ? 'In review' : undefined} />
+  return <div className="stack"><PageHead crumbs={[{ label: 'My courses', href: '/teacher/courses' }]} title={course.title} text={`${plural(modules.flatMap(module => module.lessons).length, 'lesson')} · ${plural(course.enrollmentCount, 'enrollment')} · Updated ${formatDateTime(course.updatedAt)}`}><Status value={course.status} label={course.status === 'pending' ? 'In review' : undefined} />{editable && step !== 'review' && <ButtonLink size="sm" href={`/teacher/courses/${course.id}?step=review`}>{submitLabel}</ButtonLink>}
       {course.status === 'approved' && <ButtonLink variant="secondary" size="sm" href={`/courses/${course.id}`}>View public page</ButtonLink>}{(course.status === 'approved' || course.status === 'pending') && <Button variant="secondary" size="sm" onClick={() => actions.unpublish(course)}>{course.status === 'pending' ? 'Withdraw' : 'Unpublish'}</Button>}{course.status === 'archived' ? <Button variant="secondary" size="sm" onClick={() => actions.restore(course)}>Restore</Button> : course.enrollmentCount || course.status === 'approved' ? <Button variant="ghost" size="sm" onClick={() => actions.archive(course)}>Archive</Button> : course.status !== 'pending' && <Button variant="ghost" size="sm" className="danger" onClick={() => remove.remove(course)}>Delete</Button>}</PageHead>
     {course.reviewNote && editable && <Alert tone="warning"><b>{course.status === 'rejected' ? 'This course was not approved.' : 'The reviewer asked for changes.'}</b> {course.reviewNote}</Alert>}{course.status === 'approved' && <Alert>This course is live. Changes appear to students as soon as you save them.</Alert>}
     <nav className="steps" aria-label="Course setup">{steps.map(([value, label], index) => <Link key={value} href={`/teacher/courses/${course.id}?step=${value}`} scroll={false} className={value === step ? 'on current' : ''} aria-current={value === step ? 'step' : undefined}>{index + 1}. {label}</Link>)}</nav>
@@ -67,5 +75,5 @@ function CourseBuilder({ data, reload }: { data: Data; reload: () => void }) {
       <Checkbox label="Accept new enrollments" checked={draft.enrollmentOpen} onChange={event => set({ enrollmentOpen: event.target.checked })} /><Checkbox label="Lessons open in order" hint="Each lesson unlocks when the one before it is complete." checked={draft.sequentialLessons} onChange={event => set({ sequentialLessons: event.target.checked })} /><Checkbox label="Assessments count towards completion" hint="Students must pass every quiz and have every assignment graded to earn the certificate." checked={draft.requireAssessments} onChange={event => set({ requireAssessments: event.target.checked })} />{saveRow}</form>}
 
     {step === 'review' && <div className="grid-main"><div className="stack"><Card title={course.title}><div className="stack-md"><p className="prose">{course.description || 'No description yet.'}</p><div className="meta">{[course.category, course.difficulty, formatPrice(course.priceCents), course.visibility === 'public' ? 'Public' : 'Unlisted'].filter(Boolean).map(item => <span key={item}>{item}</span>)}</div>{course.objectives.length > 0 && <ul className="ticks">{course.objectives.map(item => <li key={item}><CheckCircle2 size={18} aria-hidden />{item}</li>)}</ul>}</div></Card>{modules.length > 0 && <Curriculum modules={modules} />}</div>
-      <Card title={editable ? 'Ready to publish?' : 'Publishing'}><div className="stack-md">{dirty && <Alert tone="warning">You have unsaved changes. <Button size="sm" variant="secondary" busy={save.busy} onClick={() => void save.run()}>Save now</Button></Alert>}{editable ? <>{issues.length ? <><p>Finish these first:</p><ul className="bullets">{issues.map(issue => <li key={issue}>{issue}</li>)}</ul></> : <Alert tone="success">Everything required is in place.</Alert>}<p className="muted small">{moderation ? 'An administrator reviews each course before it appears in the catalog.' : 'Your course appears in the catalog as soon as you publish it.'}</p>{publish.error && <Alert tone="error">{publish.error}</Alert>}<Button disabled={issues.length > 0 || dirty} busy={publish.busy} onClick={() => void publish.run()}>{moderation ? 'Submit for review' : 'Publish course'}</Button></> : <p>{{ pending: `Submitted ${formatDateTime(course.submittedAt, '')}. You will be notified when it has been reviewed.`, approved: 'This course is published.', archived: 'This course is archived. Restore it to publish again.' }[course.status]}</p>}</div></Card></div>}</div>
+      <Card title={editable ? 'Submit your course' : 'Publishing'}><div className="stack-md">{dirty && <Alert tone="warning">You have unsaved changes. They are saved when you submit.</Alert>}{editable ? <>{issues.length ? <div className="stack-sm"><p className="strong">Finish these before you submit</p><CheckList items={issues} courseId={course.id} /></div> : <Alert tone="success">Everything required is in place.</Alert>}{tips.length > 0 && <div className="stack-sm"><p className="muted small">Optional, but helps students choose your course</p><CheckList items={tips} courseId={course.id} optional /></div>}<p className="muted small">{moderation ? 'An administrator reviews each course before it appears in the catalog.' : 'Your course appears in the catalog as soon as you publish it.'}</p>{publish.error && <Alert tone="error">{publish.error}</Alert>}<Button busy={publish.busy} onClick={() => void publish.run()}><Send size={16} aria-hidden />{submitLabel}</Button></> : <p>{{ pending: `Submitted ${formatDateTime(course.submittedAt, '')}. You will be notified when it has been reviewed.`, approved: 'This course is published.', archived: 'This course is archived. Restore it to publish again.' }[course.status]}</p>}</div></Card></div>}</div>
 }

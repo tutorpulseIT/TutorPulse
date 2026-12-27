@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { closeDatabase, makeAdmin, password, uniqueEmail } from '../helpers.mjs'
+import { closeDatabase, makeAdmin, onboard, password, publishCourse, register, teacherProfile, uniqueEmail } from '../helpers.mjs'
 import { launch, openAs, screenshot, widths } from '../browser.mjs'
 
 let browser
@@ -50,12 +50,13 @@ test('a course goes from draft to certificate across all four roles', async () =
     })(student),
     (async ({ page }) => {
       await click(page, 'Next')
+      await page.getByRole('tab', { name: 'Has an account' }).click()
       await page.getByLabel('Your child’s email').fill(student.email)
       await click(page, 'Send request')
       await page.getByText('Waiting for approval').waitFor()
       await click(page, 'Finish')
       await page.waitForURL('**/parent/dashboard')
-      await page.getByText('Link your child’s account').waitFor()
+      await page.getByRole('heading', { name: 'Add your child' }).waitFor()
     })(parent),
   ])
 
@@ -109,8 +110,10 @@ test('a course goes from draft to certificate across all four roles', async () =
   await click(teacher.page, 'Submit for review')
   await teacher.page.getByText('In review').first().waitFor()
   await admin.page.goto(`/admin/approvals/${courseId}`)
-  await click(admin.page, 'Approve and publish')
-  await admin.page.getByText('Published').first().waitFor()
+  await admin.page.goto('/admin/dashboard')
+  await admin.page.getByRole('button', { name: `Approve ${title}` }).click()
+  await dialog(admin.page).getByRole('button', { name: 'Approve' }).click()
+  await admin.page.getByText('Course approved and published.').waitFor()
 
   // Teacher adds a quiz and an assignment
   await teacher.page.goto(`/teacher/quizzes/new?course=${courseId}`)
@@ -128,10 +131,10 @@ test('a course goes from draft to certificate across all four roles', async () =
   await teacher.page.waitForURL('**/teacher/assignments')
 
   // Student approves the parent, finds the course and learns
-  await student.page.goto('/student/settings#family')
-  await click(student.page, 'Approve')
+  await student.page.goto('/student/dashboard')
+  await student.page.getByRole('button', { name: 'Approve Paul Parent' }).click()
   await click(student.page, 'Give access')
-  await student.page.getByText('Has access').waitFor()
+  await student.page.getByText('Paul Parent is now connected.').waitFor()
   await student.page.goto('/student/explore')
   await student.page.getByRole('searchbox').fill(title)
   await student.page.getByRole('link', { name: title }).click()
@@ -219,6 +222,48 @@ test('a course goes from draft to certificate across all four roles', async () =
   await student.page.waitForURL('**/login**')
 
   for (const [name, { problems }] of Object.entries({ teacher, student, parent, admin })) assert.deepEqual(problems.filter(item => !/status of 4\d\d/.test(item)), [], `${name} saw errors`)
+})
+
+test('a parent creates a child account, enrolls the child, and the child signs in', async () => {
+  const [parent, school] = await Promise.all([signUp('Parent', 'Meera Parent'), Promise.all([makeAdmin(), register('Teacher')])])
+  const course = await publishCourse(school[1], school[0], { title: `Counting ${Date.now()}` })
+  const name = `kid.${Date.now().toString(36)}`
+  const { page } = parent
+  await click(page, 'Next')
+  await page.getByLabel('Child’s full name').fill('Tara Little')
+  await page.getByLabel('Username').fill(name)
+  await page.getByLabel('Child’s password', { exact: true }).fill(password)
+  await page.getByLabel('Confirm child’s password', { exact: true }).fill(password)
+  await click(page, 'Create child account')
+  await page.getByText('Confirm that you are the parent or guardian.').waitFor()
+  await page.getByLabel(/parent or guardian/).check()
+  await click(page, 'Create child account')
+  await page.getByText('account is ready').waitFor()
+  await click(page, 'Finish')
+  await page.waitForURL('**/parent/dashboard')
+  await page.goto(`/parent/explore/${course.id}`)
+  await page.getByRole('button', { name: 'Enroll Tara Little' }).click()
+  await page.getByText('Enrolled', { exact: true }).waitFor()
+  const child = (await openAs(browser)).page
+  await child.goto('/login')
+  await child.getByLabel('Email or username').fill(name)
+  await child.getByLabel('Password', { exact: true }).fill(password)
+  await click(child, 'Login')
+  await child.waitForURL('**/student/dashboard')
+  await child.getByRole('link', { name: course.title }).first().waitFor()
+  assert.deepEqual(parent.problems.filter(item => !/status of 4\d\d/.test(item)), [])
+})
+
+test('submitting an unfinished course explains what is missing', async () => {
+  const teacher = await register('Teacher'); await onboard(teacher, teacherProfile)
+  const { course } = await teacher.post('teacher/courses', { title: 'Unfinished course' })
+  const { page } = await openAs(browser, teacher)
+  await page.goto('/teacher/courses')
+  await page.getByRole('link', { name: 'Submit for review' }).click()
+  await click(page, 'Submit for review')
+  await page.getByText(/Finish these first/).waitFor()
+  await page.getByRole('link', { name: 'Add at least one lesson.' }).click()
+  await page.waitForURL(`**/teacher/courses/${course.id}?step=curriculum`)
 })
 
 test('people are kept out of areas that are not theirs', async () => {

@@ -18,10 +18,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState(fallbackSettings)
   const setUser = useCallback((user: CurrentUser | null) => setState({ user, loading: false, error: false }), [])
   const refresh = useCallback(() => Promise.all([
-    api<{ user: CurrentUser | null }>('auth/me').then(me => setState({ user: me.user, loading: false, error: false }), () => setState(previous => ({ ...previous, loading: false, error: true }))),
+    api<{ user: CurrentUser | null }>('auth/me').then(me => setState({ user: me.user, loading: false, error: false }), () => setState(previous => ({ ...previous, loading: false, error: !previous.user }))),
     api<PublicSettings>('settings').then(setSettings, () => undefined),
   ]).then(() => undefined), [])
   useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => {
+    const check = () => { if (document.visibilityState === 'visible') void refresh() }
+    document.addEventListener('visibilitychange', check)
+    return () => document.removeEventListener('visibilitychange', check)
+  }, [refresh])
   const signOut = useCallback(async () => { await api('auth/logout', { method: 'POST' }); leave() }, [])
   const value = useMemo(() => ({ ...state, settings, setUser, refresh, signOut }), [state, settings, setUser, refresh, signOut])
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>

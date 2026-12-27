@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { Role } from '../lib/types'
 
-export type SessionUser = { id: string; name: string; email: string; role: Role }
+export type SessionUser = { id: string; name: string; email: string | null; role: Role }
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly fields?: Record<string, string>) { super(message) }
@@ -90,6 +90,7 @@ export const field = {
   id: z.string().refine(isUuid, 'Choose a valid item.'),
   name: z.string({ error: 'Enter your full name.' }).trim().min(2, 'Enter your full name.').max(120, 'Use 120 characters or fewer.'),
   email: z.string({ error: 'Enter your email address.' }).trim().toLowerCase().max(255, 'That email address is too long.').pipe(z.email('Enter a valid email address.')),
+  username: z.string({ error: 'Choose a username.' }).trim().toLowerCase().regex(/^[a-z0-9][a-z0-9._-]{2,29}$/, 'Use 3 to 30 letters, numbers, dots, dashes or underscores, without spaces.'),
   password: z.string({ error: 'Enter a password.' }).min(8, 'Use at least 8 characters.').refine(value => new TextEncoder().encode(value).length <= 72, 'Use a password of 72 characters or fewer.').refine(value => /[a-z]/i.test(value) && /\d/.test(value), 'Include at least one letter and one number.'),
   text: (label: string, max: number, min = 1) => z.string({ error: `${label} is required.` }).trim().min(min, min > 1 ? `${label} must be at least ${min} characters.` : `${label} is required.`).max(max, `${label} must be ${max} characters or fewer.`),
   optionalText: (label: string, max: number) => z.string().trim().max(max, `${label} must be ${max} characters or fewer.`).default(''),

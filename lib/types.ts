@@ -2,7 +2,8 @@ export type Role = 'Student' | 'Parent' | 'Teacher' | 'Admin'
 export type CurrentUser = {
   id: string
   name: string
-  email: string
+  email: string | null
+  username: string | null
   role: Role
   phone: string | null
   avatarFileId: string | null
@@ -10,6 +11,8 @@ export type CurrentUser = {
   onboarded: boolean
   notificationPrefs: Record<string, boolean>
   unreadNotifications: number
+  // Work that needs this person: family requests, submissions to grade or courses to review, depending on the role.
+  waiting: number
 }
 export type Page<T> = { items: T[]; page: number; pageSize: number; total: number; pages: number }
 export type PublicSettings = { name: string; description: string; supportEmail: string; logoFileId: string | null; registration: { Student: boolean; Teacher: boolean; Parent: boolean } }

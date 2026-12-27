@@ -7,15 +7,27 @@ import { Alert, Avatar, Badge, Button, ButtonLink, Card, Empty, Load, Skeleton, 
 import { Cover, CourseMeta, Curriculum, type CourseSummary, type ModuleOutline } from './course'
 import { useSession } from './session'
 
+type ChildEnrollment = { id: string; name: string; status: string | null }
 type Detail = {
   course: CourseSummary & { status: string; objectives: string[]; prerequisites: string; enrollmentOpen: boolean; requireAssessments: boolean; updatedAt: string; instructorAvatar: string | null; instructorBio: string | null; instructorExpertise: string | null; assignmentCount: number; quizCount: number; resourceCount: number }
   modules: ModuleOutline[]
   reviews: Array<{ rating: number; comment: string; createdAt: string; author: string }>
   enrollment: { status: string; completedAt: string | null; certificateId: string | null } | null
   bookmarked: boolean
+  children: ChildEnrollment[]
 }
 
-export function CourseDetails({ id, portal = false }: { id: string; portal?: boolean }) {
+function EnrollChild({ courseId, paid, list, onDone }: { courseId: string; paid: boolean; list: ChildEnrollment[]; onDone: () => void }) {
+  const { toast } = useFeedback()
+  const enroll = useAction(async (child: ChildEnrollment) => {
+    const { enrollment } = await api<{ enrollment: { status: string } }>(`parent/children/${child.id}/enrollments`, { method: 'POST', body: { courseId } })
+    toast(enrollment.status === 'active' ? `${child.name} is enrolled and can start now.` : `Request sent for ${child.name}. We will confirm your payment.`); onDone()
+  })
+  if (!list.length) return <><Alert>Add your child first, then enroll them here.</Alert><ButtonLink size="lg" href="/parent/children">Add a child</ButtonLink></>
+  return <div className="stack-sm"><h2 style={{ fontSize: 15 }}>{paid ? 'Request a place for' : 'Enroll your child'}</h2><ul className="list">{list.map(child => <li key={child.id} className="spread"><span className="row-tight"><Avatar name={child.name} size={32} /><span className="strong">{child.name}</span></span>{!child.status || child.status === 'cancelled' ? <Button size="sm" disabled={enroll.busy} onClick={() => void enroll.run(child)}>{paid ? 'Request' : 'Enroll'}<span className="sr-only"> {child.name}</span></Button> : <Badge tone={child.status === 'pending' ? 'warning' : 'success'}>{{ pending: 'Awaiting payment', active: 'Enrolled', completed: 'Completed' }[child.status]}</Badge>}</li>)}</ul>{enroll.error && <Alert tone="error">{enroll.error}</Alert>}</div>
+}
+
+export function CourseDetails({ id, base = '/courses' }: { id: string; base?: string }) {
   const { user, loading } = useSession()
   const detail = useApi<Detail>(`courses/${encodeURIComponent(id)}`)
   const router = useRouter()
@@ -27,9 +39,9 @@ export function CourseDetails({ id, portal = false }: { id: string; portal?: boo
     else { toast('Your request was sent. We will confirm your payment.'); detail.reload() }
   })
   const bookmark = useAction(async (saved: boolean) => { await api('student/bookmarks', { method: 'PUT', body: { kind: 'course', id, saved } }); toast(saved ? 'Course saved to bookmarks.' : 'Bookmark removed.'); detail.reload() })
-  if (detail.status === 404) return <div className="card"><Empty title="This course is not available" text="It may have been unpublished or the link may be wrong."><ButtonLink href={portal ? '/student/explore' : '/courses'}>Explore courses</ButtonLink></Empty></div>
+  if (detail.status === 404) return <div className="card"><Empty title="This course is not available" text="It may have been unpublished or the link may be wrong."><ButtonLink href={base}>Explore courses</ButtonLink></Empty></div>
 
-  return <Load from={detail} skeleton={<div className="detail-grid"><Skeleton height={480} /><Skeleton height={360} /></div>}>{({ course, modules, reviews, enrollment, bookmarked }) => {
+  return <Load from={detail} skeleton={<div className="detail-grid"><Skeleton height={480} /><Skeleton height={360} /></div>}>{({ course, modules, reviews, enrollment, bookmarked, children }) => {
     const status = enrollment?.status
     const action = loading ? <Skeleton height={48} />
       : course.status !== 'approved' && !status ? <Alert>This is a preview. The course is not published.</Alert>
@@ -39,7 +51,8 @@ export function CourseDetails({ id, portal = false }: { id: string; portal?: boo
       : !course.enrollmentOpen ? <Alert>Enrollment is closed for this course.</Alert>
       : !user ? <ButtonLink size="lg" href={`/login?next=${encodeURIComponent(here)}`}>{course.priceCents ? 'Sign in to enroll' : 'Enroll for free'}</ButtonLink>
       : user.role === 'Student' ? <Button size="lg" busy={enroll.busy} onClick={() => void enroll.run()}>{course.priceCents ? 'Request enrollment' : 'Enroll for free'}</Button>
-      : <Alert>Only student accounts can enroll in courses.</Alert>
+      : user.role === 'Parent' ? <EnrollChild courseId={id} paid={course.priceCents > 0} list={children} onDone={detail.reload} />
+      : <Alert>Only student and parent accounts can enroll in courses.</Alert>
     return <div className="detail-grid"><div className="stack" style={{ gap: 32 }}>
       <header className="stack-md">{course.category && <div><Badge tone="primary" plain>{course.category}</Badge></div>}<h1 style={{ fontSize: 'clamp(28px, 4vw, 40px)' }}>{course.title}</h1><p className="prose" style={{ fontSize: 17 }}>{course.description}</p><CourseMeta course={course} />{course.rating !== null && <span className="row-tight"><Stars value={course.rating} /><b>{course.rating}</b><span className="muted">from {plural(course.reviewCount, 'review')}</span></span>}</header>
       {course.objectives.length > 0 && <Card title="What you will learn"><ul className="ticks grid-2" style={{ gap: '0 24px' }}>{course.objectives.map(item => <li key={item}><Check size={18} aria-hidden /><span>{item}</span></li>)}</ul></Card>}

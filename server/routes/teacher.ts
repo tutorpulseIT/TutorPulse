@@ -80,10 +80,12 @@ export async function publishingIssues(courseId: string) {
   const course = await one<{ description: string; category_id: string | null; difficulty: string | null; duration_minutes: number | null; objectives: string[]; modules: number; lessons: number; empty: number }>(`SELECT description, category_id, difficulty, duration_minutes, objectives,
     (SELECT count(*)::int FROM course_modules WHERE course_id = c.id) AS modules, (SELECT count(*)::int FROM lessons WHERE course_id = c.id) AS lessons,
     (SELECT count(*)::int FROM course_modules m WHERE m.course_id = c.id AND NOT EXISTS (SELECT 1 FROM lessons l WHERE l.module_id = m.id)) AS empty FROM courses c WHERE id = $1`, [courseId])
-  return [
-    course!.description.length < 30 && 'Write a description of at least 30 characters.', !course!.category_id && 'Choose a category.', !course!.difficulty && 'Choose a difficulty.', !course!.duration_minutes && 'Add an estimated duration.',
-    !course!.objectives.length && 'Add at least one learning objective.', !course!.modules && 'Add at least one module.', !course!.lessons && 'Add at least one lesson.', Boolean(course!.modules && course!.empty) && 'Add a lesson to every module, or remove empty modules.',
-  ].filter((issue): issue is string => Boolean(issue))
+  const list = (...items: Array<[boolean, string, string]>) => items.filter(([missing]) => missing).map(([, text, step]) => ({ text, step }))
+  return {
+    issues: list([course!.description.length < 30, 'Write a description of at least 30 characters.', 'details'], [!course!.category_id, 'Choose a category.', 'details'], [!course!.lessons, 'Add at least one lesson.', 'curriculum'],
+      [Boolean(course!.lessons && course!.empty), 'Add a lesson to every module, or remove empty modules.', 'curriculum']),
+    tips: list([!course!.difficulty, 'Choose a difficulty level.', 'details'], [!course!.duration_minutes, 'Add an estimated duration.', 'details'], [!course!.objectives.length, 'List what students will learn.', 'details']),
+  }
 }
 
 export async function builderCourse(courseId: string) {
@@ -94,11 +96,11 @@ export async function builderCourse(courseId: string) {
   const lessons = await rows<{ moduleId: string }>(`SELECT l.id, l.module_id AS "moduleId", l.title, l.description, l.content_type AS "contentType", l.body, l.url, l.file_id AS "fileId", f.name AS "fileName", l.duration_minutes AS "durationMinutes",
     COALESCE((SELECT json_agg(json_build_object('title', r.title, 'url', r.url, 'fileId', r.file_id, 'fileName', rf.name) ORDER BY r.created_at) FROM lesson_resources r LEFT JOIN files rf ON rf.id = r.file_id WHERE r.lesson_id = l.id), '[]') AS resources
     FROM lessons l LEFT JOIN files f ON f.id = l.file_id WHERE l.course_id = $1 ORDER BY l.position, l.created_at`, [courseId])
-  const [assignments, quizzes, issues] = await Promise.all([
+  const [assignments, quizzes, checks] = await Promise.all([
     rows('SELECT id, title, status, total_marks AS "totalMarks", due_at AS "dueAt" FROM assignments WHERE course_id = $1 ORDER BY created_at', [courseId]),
     rows('SELECT id, title, status, due_at AS "dueAt", (SELECT count(*)::int FROM quiz_questions WHERE quiz_id = quizzes.id) AS "questionCount" FROM quizzes WHERE course_id = $1 ORDER BY created_at', [courseId]), publishingIssues(courseId),
   ])
-  return { course, modules: modules.map(module => ({ ...module, lessons: lessons.filter(lesson => lesson.moduleId === module.id) })), assignments, quizzes, issues }
+  return { course, modules: modules.map(module => ({ ...module, lessons: lessons.filter(lesson => lesson.moduleId === module.id) })), assignments, quizzes, ...checks }
 }
 
 async function announceWork(kind: 'assignment' | 'quiz', id: string, courseId: string, title: string) {
@@ -118,7 +120,7 @@ export function teacherRoutes(router: Router) {
   add('GET', 'dashboard', async context => {
     const id = context.user.id
     const [stats, courses, enrollments, deadlines, activity, trend] = await Promise.all([
-      one(`SELECT (SELECT count(*)::int FROM courses WHERE teacher_id = $1) AS courses, (SELECT count(*)::int FROM courses WHERE teacher_id = $1 AND status = 'approved') AS published, (SELECT count(*)::int FROM courses WHERE teacher_id = $1 AND status IN ('draft', 'changes_requested', 'rejected')) AS drafts,
+      one(`SELECT (SELECT count(*)::int FROM courses WHERE teacher_id = $1) AS courses, (SELECT count(*)::int FROM courses WHERE teacher_id = $1 AND status = 'approved') AS published, (SELECT count(*)::int FROM courses WHERE teacher_id = $1 AND status IN ('draft', 'changes_requested', 'rejected')) AS drafts, (SELECT count(*)::int FROM courses WHERE teacher_id = $1 AND status = 'pending') AS "inReview", (SELECT count(*)::int FROM courses WHERE teacher_id = $1 AND status IN ('changes_requested', 'rejected')) AS "needsChanges",
         (SELECT count(DISTINCT e.student_id)::int FROM enrollments e JOIN courses c ON c.id = e.course_id WHERE c.teacher_id = $1 AND e.status IN ('active', 'completed')) AS students,
         (SELECT count(*)::int FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id JOIN courses c ON c.id = a.course_id WHERE c.teacher_id = $1 AND s.status = 'submitted') AS "pendingSubmissions"`, [id]),
       coursePerformance(id),
@@ -154,8 +156,8 @@ export function teacherRoutes(router: Router) {
     if (!allowed.includes(course.status)) throw new ApiError(409, 'That action is not available for this course right now.')
     let status = action === 'archive' ? 'archived' : 'draft'
     if (action === 'publish') {
-      const issues = await publishingIssues(course.id)
-      if (issues.length) throw new ApiError(400, `Finish these first: ${issues.join(' ')}`)
+      const { issues } = await publishingIssues(course.id)
+      if (issues.length) throw new ApiError(400, `Finish these first: ${issues.map(issue => issue.text).join(' ')}`)
       status = (await getSettings()).moderation ? 'pending' : 'approved'
     }
     await run(`UPDATE courses SET status = $2, submitted_at = CASE WHEN $2 = 'pending' THEN now() ELSE submitted_at END, published_at = CASE WHEN $2 = 'approved' THEN COALESCE(published_at, now()) ELSE published_at END, review_note = CASE WHEN $2 IN ('pending', 'approved') THEN NULL ELSE review_note END, updated_at = now() WHERE id = $1`, [course.id, status])
@@ -222,10 +224,10 @@ export function teacherRoutes(router: Router) {
 
   add('GET', 'students', async context => {
     const page = context.page(15)
-    return paged(await rows<{ total: number }>(`SELECT u.id, u.name, u.email, u.avatar_file_id AS "avatarFileId", c.id AS "courseId", c.title AS "courseTitle", e.created_at AS "enrolledAt", e.status, e.last_accessed_at AS "lastAccessedAt",
+    return paged(await rows<{ total: number }>(`SELECT u.id, u.name, COALESCE(u.email, u.username) AS email, u.avatar_file_id AS "avatarFileId", c.id AS "courseId", c.title AS "courseTitle", e.created_at AS "enrolledAt", e.status, e.last_accessed_at AS "lastAccessedAt",
       COALESCE((SELECT round(100.0 * count(p.completed_at) / NULLIF(count(*), 0))::int FROM lessons l LEFT JOIN lesson_progress p ON p.lesson_id = l.id AND p.student_id = u.id WHERE l.course_id = c.id), 0) AS progress,
       (SELECT round(avg(best))::int FROM (SELECT max(a.percent) AS best FROM quiz_attempts a JOIN quizzes q ON q.id = a.quiz_id WHERE q.course_id = c.id AND a.student_id = u.id AND a.submitted_at IS NOT NULL GROUP BY q.id) x) AS "quizAverage", count(*) OVER ()::int AS total
-      FROM enrollments e JOIN courses c ON c.id = e.course_id JOIN users u ON u.id = e.student_id WHERE c.teacher_id = $1 AND e.status IN ('active', 'completed') AND ($2::text IS NULL OR u.name ILIKE $2 OR u.email ILIKE $2) AND ($3::uuid IS NULL OR c.id = $3) ORDER BY e.created_at DESC, e.id LIMIT $4 OFFSET $5`,
+      FROM enrollments e JOIN courses c ON c.id = e.course_id JOIN users u ON u.id = e.student_id WHERE c.teacher_id = $1 AND e.status IN ('active', 'completed') AND ($2::text IS NULL OR u.name ILIKE $2 OR COALESCE(u.email, u.username) ILIKE $2) AND ($3::uuid IS NULL OR c.id = $3) ORDER BY e.created_at DESC, e.id LIMIT $4 OFFSET $5`,
     [context.user.id, like(context.text('q')), context.uuid('course'), page.size, page.offset]), page)
   })
   add('GET', 'students/:id', async context => {
@@ -233,7 +235,7 @@ export function teacherRoutes(router: Router) {
     if (!own.size) throw notFound('Student')
     const mine = <T extends object>(items: T[]) => items.filter(item => own.has((item as { courseId: string }).courseId))
     const [student, courses, assignments, quizzes, results, daily] = await Promise.all([
-      one('SELECT u.id, u.name, u.email, u.avatar_file_id AS "avatarFileId", p.education_level AS "educationLevel" FROM users u LEFT JOIN student_profiles p ON p.user_id = u.id WHERE u.id = $1', [context.params.id]),
+      one('SELECT u.id, u.name, COALESCE(u.email, u.username) AS email, u.avatar_file_id AS "avatarFileId", p.education_level AS "educationLevel" FROM users u LEFT JOIN student_profiles p ON p.user_id = u.id WHERE u.id = $1', [context.params.id]),
       studentCourses(context.params.id), studentAssignments(context.params.id), studentQuizzes(context.params.id), studentResults(context.params.id), courseDailyActivity(context.user.id, context.params.id),
     ])
     return { student, courses: courses.filter(course => own.has(course.id)), assignments: mine(assignments), quizzes: mine(quizzes), results: mine(results), daily }

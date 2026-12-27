@@ -27,6 +27,9 @@ jobs:
       - run: npm test
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      - run: npm run test:controls
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
       - run: npm run test:e2e
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres

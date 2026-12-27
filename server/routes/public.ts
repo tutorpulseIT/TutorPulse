@@ -59,8 +59,9 @@ export function publicRoutes(router: Router) {
     const mayPreview = user?.role === 'Admin' || (user && course?.teacherId === user.id) || (enrollment && enrollment.status !== 'cancelled')
     if (!course || (course.status !== 'approved' && !mayPreview)) throw notFound('Course')
     const reviews = await rows(`SELECT r.rating, r.comment, r.created_at AS "createdAt", split_part(u.name, ' ', 1) AS author FROM course_reviews r JOIN users u ON u.id = r.student_id WHERE r.course_id = $1 ORDER BY r.created_at DESC LIMIT 20`, [course.id])
+    const children = user?.role === 'Parent' ? await rows(`SELECT u.id, u.name, (SELECT status FROM enrollments e WHERE e.student_id = u.id AND e.course_id = $2) AS status FROM parent_child_links l JOIN users u ON u.id = l.student_id WHERE l.parent_id = $1 AND l.status = 'approved' ORDER BY u.name`, [user.id, course.id]) : []
     const bookmarked = user?.role === 'Student' && Boolean(await one('SELECT 1 FROM bookmarks WHERE student_id = $1 AND course_id = $2', [user.id, course.id]))
-    return { course: { ...course, teacherId: undefined }, modules: await curriculum(course.id), reviews, enrollment, bookmarked }
+    return { course: { ...course, teacherId: undefined }, modules: await curriculum(course.id), reviews, enrollment, bookmarked, children }
   })
 
   router.add('GET', 'instructors', 'public', async () => ({

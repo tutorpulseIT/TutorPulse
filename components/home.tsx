@@ -28,7 +28,7 @@ export function HeroSearch() {
 const roles = [
   { icon: GraduationCap, name: 'Student', tab: 'I want to learn', title: 'Know what to do next', items: ['Continue from the lesson you left', 'See assignments and quizzes in one list, soonest first', 'Keep notes and bookmarks beside each lesson', 'Earn a certificate anyone can verify'] },
   { icon: Presentation, name: 'Teacher', tab: 'I want to teach', title: 'Spend your time on teaching', items: ['Build courses step by step and save drafts', 'Set assignments, and quizzes that mark themselves', 'Grade work and return written feedback', 'See which students need support'] },
-  { icon: HeartHandshake, name: 'Parent', tab: 'I support a child', title: 'Stay close to their progress', items: ['Follow several children from one account', 'See progress, deadlines and grades', 'Message a child’s teachers directly', 'Access starts only when your child approves it'] },
+  { icon: HeartHandshake, name: 'Parent', tab: 'I support a child', title: 'Stay close to their progress', items: ['Follow several children from one account', 'See progress, deadlines and grades', 'Message a child’s teachers directly', 'Create accounts for younger children without email'] },
 ]
 export function RolePicker() {
   const [name, setName] = useState('Student')
