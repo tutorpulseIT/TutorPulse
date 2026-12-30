@@ -78,7 +78,11 @@ export async function linkChild(parent, student) {
   await student.post(`student/parents/${request.id}`, { decision: 'approve' })
 }
 
-export const onboard = (client, extra) => client.put('account/profile', { name: client.name, phone: '', avatarFileId: null, onboardingStep: 3, completeOnboarding: true, ...extra })
+export async function onboard(client, extra, classGroup = 'Class 8') {
+  // Students choose a class before anything else.
+  if (extra?.student) await client.put('student/class', { classGroup })
+  return client.put('account/profile', { name: client.name, phone: '', avatarFileId: null, onboardingStep: 3, completeOnboarding: true, ...extra })
+}
 export const studentProfile = { student: { educationLevel: 'High school', interests: ['Technology'], preferredSubjects: ['Science'], learningGoals: 'Feel ready for my exams', weeklyGoalMinutes: 120 } }
 export const teacherProfile = { teacher: { biography: 'I teach science with everyday examples.', subjects: ['Science'], expertise: 'Physics', experienceYears: 8, qualifications: 'MSc Physics', acceptsMessages: true } }
 
@@ -87,7 +91,7 @@ export async function seedSchool() {
   const [teacher, student, parent, admin] = await Promise.all([register('Teacher', 'Tara Teacher'), register('Student', 'Sam Student'), register('Parent', 'Priya Parent'), makeAdmin()])
   await Promise.all([onboard(teacher, teacherProfile), onboard(student, studentProfile), onboard(parent)])
   await linkChild(parent, student)
-  await parent.post('parent/children/accounts', { name: 'Anu Parent', username: `anu.${randomBytes(4).toString('hex')}`, password, confirmPassword: password, educationLevel: 'Primary school', guardian: true })
+  await parent.post('parent/children/profiles', { name: 'Anu Parent', classGroup: 'Class 3', guardian: true })
   const [asking, follower] = await Promise.all([register('Student', 'Ravi Student'), register('Parent', 'Gita Parent')])
   await Promise.all([asking.post('student/parents', { email: parent.email }), follower.post('parent/children', { email: student.email })])
   const course = await publishCourse(teacher, admin, { title: 'Everyday physics', lessons: 3 })

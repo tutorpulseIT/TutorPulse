@@ -9,6 +9,10 @@ export type CurrentUser = {
   avatarFileId: string | null
   onboardingStep: number
   onboarded: boolean
+  // The class a student has chosen. A student without one is asked before anything else.
+  classGroup: string | null
+  // Set while a parent is using a young child's profile.
+  openedByName: string | null
   notificationPrefs: Record<string, boolean>
   unreadNotifications: number
   // Work that needs this person: family requests, submissions to grade or courses to review, depending on the role.

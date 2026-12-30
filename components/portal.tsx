@@ -12,10 +12,12 @@ import { roleHome, roleOnboarding } from '../lib/types'
 import { fileUrl } from '../lib/client'
 import { Avatar, Button, Empty, Menu, Skeleton, useFeedback } from './ui'
 import { useSession } from './session'
+import { ChildBanner } from './child-banner'
 
 // A main menu item. "badge" names what the waiting count on it stands for. Related pages are listed as tabs, and "also" lists detail pages that belong to it.
 export type NavItem = { href: string; label: string; icon: ComponentType<{ size?: number }>; tabs?: Array<{ href: string; label: string }>; also?: string[]; badge?: string }
 
+const gradePage = '/student/grade'
 const extraTitles: Record<string, string> = { notifications: 'Notifications', profile: 'Profile', settings: 'Settings', account: 'My account' }
 
 export function Brand({ href = '/' }: { href?: string }) {
@@ -30,7 +32,8 @@ export function Portal({ role, nav, children }: { role: Role; nav: NavItem[]; ch
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const onboarding = roleOnboarding[role]
-  const target = loading || error ? null : !user ? `/login?next=${encodeURIComponent(pathname)}` : user.role !== role ? roleHome[user.role] : !user.onboarded && onboarding && pathname !== onboarding ? onboarding : null
+  const needsClass = user?.role === 'Student' && !user.classGroup
+  const target = loading || error ? null : !user ? `/login?next=${encodeURIComponent(pathname)}` : user.role !== role ? roleHome[user.role] : needsClass ? (pathname === gradePage ? null : gradePage) : !user.onboarded && onboarding && pathname !== onboarding ? onboarding : null
   useEffect(() => { if (target) router.replace(target) }, [target, router])
   useEffect(() => {
     if (!open) return
@@ -44,7 +47,7 @@ export function Portal({ role, nav, children }: { role: Role; nav: NavItem[]; ch
 
   const base = `/${role.toLowerCase()}`
   const leave = () => signOut().catch(() => toast('You could not be signed out. Please try again.', 'error'))
-  if (pathname === onboarding) return <><header className="topbar"><Brand /><span className="grow" /><Button variant="ghost" onClick={leave}>Sign out</Button></header><main className="portal-main" style={{ maxWidth: 760 }}><Suspense>{children}</Suspense></main></>
+  if (pathname === onboarding || (role === 'Student' && pathname === gradePage)) return <><header className="topbar"><Brand /><span className="grow" /><Button variant="ghost" onClick={leave}>Sign out</Button></header><main className="portal-main" style={{ maxWidth: 760 }}><Suspense>{children}</Suspense></main></>
   const within = (href: string) => pathname === href || pathname.startsWith(`${href}/`)
   const active = nav.find(item => [item.href, ...(item.tabs ?? []).map(tab => tab.href), ...(item.also ?? [])].some(within))
   const tabs = active?.tabs?.some(tab => tab.href === pathname) ? active.tabs : null
@@ -55,6 +58,6 @@ export function Portal({ role, nav, children }: { role: Role; nav: NavItem[]; ch
     <div><header className="topbar"><button type="button" className="icon-btn menu-button" aria-label="Open menu" aria-expanded={open} onClick={() => setOpen(true)}><MenuIcon size={22} /></button><span className="grow strong truncate">{active?.label ?? extraTitles[pathname.split('/')[2]]}</span>
       {(role === 'Student' || role === 'Parent') && pathname !== `${base}/explore` && <Form action={`${base}/explore`} className="search topbar-search" role="search"><Search size={18} aria-hidden /><input className="input" type="search" name="q" aria-label="Search courses" placeholder="Search courses" /></Form>}
       <Link href={`${base}/notifications`} className="icon-btn" aria-label={`Notifications, ${user.unreadNotifications} unread`}><Bell size={20} />{user.unreadNotifications > 0 && <span className="count dot">{user.unreadNotifications > 99 ? '99+' : user.unreadNotifications}</span>}</Link>
-      <Menu className="account-btn" trigger={<><Avatar name={user.name} fileId={user.avatarFileId} size={36} /><span>{user.name.split(' ')[0]}</span><ChevronDown size={16} aria-hidden /><span className="sr-only">Account menu</span></>}><div className="menu-label"><strong>{user.name}</strong>{user.email ?? `Username: ${user.username}`}</div>{role !== 'Admin' && <Link href={`${base}/profile`}><User size={16} aria-hidden />Profile</Link>}<Link href={role === 'Admin' ? '/admin/account' : `${base}/settings`}><Settings size={16} aria-hidden />{role === 'Admin' ? 'My account' : 'Settings'}</Link><button type="button" className="danger" onClick={leave}><LogOut size={16} aria-hidden />Sign out</button></Menu>
-    </header>{tabs && <nav className="subnav" aria-label={`${active!.label} pages`}><div>{tabs.map(tab => <Link key={tab.href} href={tab.href} aria-current={tab.href === pathname ? 'page' : undefined}>{tab.label}</Link>)}</div></nav>}<main className="portal-main" id="content"><Suspense fallback={<Skeleton height={320} />}>{children}</Suspense></main></div></div>
+      <Menu className="account-btn" trigger={<><Avatar name={user.name} fileId={user.avatarFileId} size={36} /><span>{user.name.split(' ')[0]}</span><ChevronDown size={16} aria-hidden /><span className="sr-only">Account menu</span></>}><div className="menu-label"><strong>{user.name}</strong>{user.email ?? 'Child profile'}</div>{role !== 'Admin' && <Link href={`${base}/profile`}><User size={16} aria-hidden />Profile</Link>}<Link href={role === 'Admin' ? '/admin/account' : `${base}/settings`}><Settings size={16} aria-hidden />{role === 'Admin' ? 'My account' : 'Settings'}</Link><button type="button" className="danger" onClick={leave}><LogOut size={16} aria-hidden />Sign out</button></Menu>
+    </header>{user.openedByName && <ChildBanner name={user.name} parent={user.openedByName} />}{tabs && <nav className="subnav" aria-label={`${active!.label} pages`}><div>{tabs.map(tab => <Link key={tab.href} href={tab.href} aria-current={tab.href === pathname ? 'page' : undefined}>{tab.label}</Link>)}</div></nav>}<main className="portal-main" id="content"><Suspense fallback={<Skeleton height={320} />}>{children}</Suspense></main></div></div>
 }

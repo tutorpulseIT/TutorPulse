@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { Role } from '../lib/types'
 
-export type SessionUser = { id: string; name: string; email: string | null; role: Role }
+export type SessionUser = { id: string; name: string; email: string | null; role: Role; openedBy?: string | null; openedByName?: string | null }
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly fields?: Record<string, string>) { super(message) }

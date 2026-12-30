@@ -18,6 +18,11 @@ async function signUp(role, name) {
   await page.getByLabel('Confirm password', { exact: true }).fill(password)
   await page.getByRole('checkbox').first().check()
   await page.getByRole('button', { name: 'Create account' }).click()
+  if (role === 'Student') {
+    await page.waitForURL('**/student/grade')
+    await page.getByRole('button', { name: 'Class 8', exact: true }).click()
+    await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  }
   await page.waitForURL(`**/${role.toLowerCase()}/onboarding`)
   return { page, problems, email }
 }
@@ -50,7 +55,7 @@ test('a course goes from draft to certificate across all four roles', async () =
     })(student),
     (async ({ page }) => {
       await click(page, 'Next')
-      await page.getByRole('tab', { name: 'Has an account' }).click()
+      await page.getByRole('tab', { name: 'Has an email' }).click()
       await page.getByLabel('Your child’s email').fill(student.email)
       await click(page, 'Send request')
       await page.getByText('Waiting for approval').waitFor()
@@ -224,33 +229,27 @@ test('a course goes from draft to certificate across all four roles', async () =
   for (const [name, { problems }] of Object.entries({ teacher, student, parent, admin })) assert.deepEqual(problems.filter(item => !/status of 4\d\d/.test(item)), [], `${name} saw errors`)
 })
 
-test('a parent creates a child account, enrolls the child, and the child signs in', async () => {
+test('a parent adds a young child, learns as the child and returns with their password', async () => {
   const [parent, school] = await Promise.all([signUp('Parent', 'Meera Parent'), Promise.all([makeAdmin(), register('Teacher')])])
-  const course = await publishCourse(school[1], school[0], { title: `Counting ${Date.now()}` })
-  const name = `kid.${Date.now().toString(36)}`
+  const course = await publishCourse(school[1], school[0], { title: `Counting ${Date.now()}`, settings: { studentGroup: 'Class 2' } })
   const { page } = parent
   await click(page, 'Next')
   await page.getByLabel('Child’s full name').fill('Tara Little')
-  await page.getByLabel('Username').fill(name)
-  await page.getByLabel('Child’s password', { exact: true }).fill(password)
-  await page.getByLabel('Confirm child’s password', { exact: true }).fill(password)
-  await click(page, 'Create child account')
+  await page.getByLabel('Class', { exact: true }).selectOption('Class 2')
+  await click(page, 'Add child')
   await page.getByText('Confirm that you are the parent or guardian.').waitFor()
   await page.getByLabel(/parent or guardian/).check()
-  await click(page, 'Create child account')
-  await page.getByText('account is ready').waitFor()
-  await click(page, 'Finish')
-  await page.waitForURL('**/parent/dashboard')
-  await page.goto(`/parent/explore/${course.id}`)
-  await page.getByRole('button', { name: 'Enroll Tara Little' }).click()
-  await page.getByText('Enrolled', { exact: true }).waitFor()
-  const child = (await openAs(browser)).page
-  await child.goto('/login')
-  await child.getByLabel('Email or username').fill(name)
-  await child.getByLabel('Password', { exact: true }).fill(password)
-  await click(child, 'Login')
-  await child.waitForURL('**/student/dashboard')
-  await child.getByRole('link', { name: course.title }).first().waitFor()
+  await click(page, 'Add child')
+  await click(page, 'Start learning as Tara Little')
+  await page.waitForURL('**/student/dashboard')
+  await page.getByText('You are learning as').waitFor()
+  await page.getByRole('button', { name: `Enroll in ${course.title}` }).click()
+  await page.getByRole('link', { name: `Continue ${course.title}` }).waitFor()
+  await click(page, 'Back to parent account')
+  await dialog(page).getByLabel('Parent’s password', { exact: true }).fill(password)
+  await dialog(page).getByRole('button', { name: 'Continue' }).click()
+  await page.waitForURL('**/parent/children')
+  await page.getByRole('heading', { name: 'Tara Little' }).waitFor()
   assert.deepEqual(parent.problems.filter(item => !/status of 4\d\d/.test(item)), [])
 })
 

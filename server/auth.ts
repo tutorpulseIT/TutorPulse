@@ -27,30 +27,35 @@ function writeCookie(context: Context, value: string, maxAge?: number) {
   context.headers.append('set-cookie', [`${SESSION_COOKIE}=${value}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', secure && 'Secure', maxAge !== undefined && `Max-Age=${maxAge}`].filter(Boolean).join('; '))
 }
 
-export async function startSession(context: Context, userId: string, remember: boolean) {
+export async function startSession(context: Context, userId: string, remember: boolean, openedBy: string | null = null) {
   const token = randomToken()
   const seconds = remember ? 30 * 86_400 : 12 * 3_600
-  await run("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))", [await hashToken(token), userId, seconds])
+  await run("INSERT INTO sessions (token_hash, user_id, expires_at, opened_by) VALUES ($1, $2, now() + make_interval(secs => $3), $4)", [await hashToken(token), userId, seconds, openedBy])
   await run('DELETE FROM sessions WHERE user_id = $1 AND expires_at < now()', [userId])
   writeCookie(context, token, remember ? seconds : undefined)
 }
-export async function endSession(context: Context) {
+// Ends the current session without touching the cookie, for when another session takes its place in the same response.
+export async function dropSession(context: Context) {
   const token = sessionToken(context.request)
   if (token) await run('DELETE FROM sessions WHERE token_hash = $1', [await hashToken(token)])
+}
+export async function endSession(context: Context) {
+  await dropSession(context)
   writeCookie(context, '', 0)
 }
 export async function endOtherSessions(context: Context, userId: string) {
   const token = sessionToken(context.request)
-  await run('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [userId, token ? await hashToken(token) : ''])
+  await run('DELETE FROM sessions WHERE (user_id = $1 OR opened_by = $1) AND token_hash <> $2', [userId, token ? await hashToken(token) : ''])
 }
 
 export async function sessionUser(request: Request): Promise<SessionUser | null> {
   const token = sessionToken(request)
   if (!token) return null
-  const user = await one<SessionUser & { stale: boolean }>(`SELECT u.id, u.name, u.email, u.role, (u.last_active_at IS NULL OR u.last_active_at < now() - interval '5 minutes') AS stale
-    FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND u.is_active`, [await hashToken(token)])
+  const user = await one<SessionUser & { stale: boolean }>(`SELECT u.id, u.name, u.email, u.role, p.id AS "openedBy", p.name AS "openedByName", (u.last_active_at IS NULL OR u.last_active_at < now() - interval '5 minutes') AS stale
+    FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN users p ON p.id = s.opened_by WHERE s.token_hash = $1 AND s.expires_at > now() AND u.is_active
+    AND (s.opened_by IS NULL OR (p.is_active AND u.managed_by = p.id AND EXISTS (SELECT 1 FROM parent_child_links l WHERE l.parent_id = p.id AND l.student_id = u.id AND l.status = 'approved')))`, [await hashToken(token)])
   if (user?.stale) await run('UPDATE users SET last_active_at = now() WHERE id = $1', [user.id])
-  return user && { id: user.id, name: user.name, email: user.email, role: user.role }
+  return user && { id: user.id, name: user.name, email: user.email, role: user.role, openedBy: user.openedBy, openedByName: user.openedByName }
 }
 
 export async function rateLimit(key: string, max: number, windowSeconds: number) {

@@ -2,10 +2,11 @@ import { z } from 'zod'
 import { one, rows, run, transaction } from '../db'
 import { ApiError, field, notFound, type Context, type Router } from '../http'
 import { assertLinkedChild, enroll, getSettings, notify } from '../services'
-import { hashPassword, rateLimit } from '../auth'
+import { dropSession, rateLimit, startSession } from '../auth'
+import { studentGroups } from '../../lib/models'
 import { analytics, courseModules, ensureReminders, overview, studentAnnouncements, studentAssignments, studentCourses, studentQuizzes, studentResults } from '../academic'
 
-const childSummary = (parentId: string) => rows<{ id: string }>(`SELECT u.id, u.name, u.avatar_file_id AS "avatarFileId", p.education_level AS "educationLevel", l.id AS "linkId", CASE WHEN u.managed_by = $1 THEN u.username END AS username, u.managed_by IS NOT DISTINCT FROM $1::uuid AS managed,
+const childSummary = (parentId: string) => rows<{ id: string }>(`SELECT u.id, u.name, u.avatar_file_id AS "avatarFileId", p.education_level AS "educationLevel", p.class_group AS "classGroup", l.id AS "linkId", u.managed_by IS NOT DISTINCT FROM $1::uuid AS managed,
   (SELECT count(*)::int FROM enrollments e WHERE e.student_id = u.id AND e.status IN ('active', 'completed')) AS "courseCount",
   COALESCE((SELECT round(100.0 * count(lp.completed_at) / NULLIF(count(*), 0))::int FROM enrollments e JOIN lessons x ON x.course_id = e.course_id LEFT JOIN lesson_progress lp ON lp.lesson_id = x.id AND lp.student_id = u.id WHERE e.student_id = u.id AND e.status IN ('active', 'completed')), 0) AS progress
   FROM parent_child_links l JOIN users u ON u.id = l.student_id LEFT JOIN student_profiles p ON p.user_id = u.id WHERE l.parent_id = $1 AND l.status = 'approved' ORDER BY u.name`, [parentId])
@@ -46,28 +47,38 @@ export function familyRoutes(router: Router) {
     return { ok: true }
   })
 
-  // For children without an email address. The parent chooses the sign-in details and is linked at once.
-  add('POST', 'children/accounts', async context => {
+  // For young children without an email address. There are no sign-in details: the parent opens the profile from their own account.
+  add('POST', 'children/profiles', async context => {
     const input = await context.body(z.object({
-      name: field.name, username: field.username, password: field.password, confirmPassword: z.string(), educationLevel: field.text('Education level', 80),
+      name: field.name, classGroup: z.enum(studentGroups, { error: 'Choose your child\'s class.' }),
       guardian: z.literal(true, { error: 'Confirm that you are the parent or guardian.' }),
-    }).refine(value => value.password === value.confirmPassword, { path: ['confirmPassword'], message: 'The passwords do not match.' }))
+    }))
     await rateLimit(`child-account:${context.user.id}`, 20, 3600)
     if (!(await getSettings()).registration.Student) throw new ApiError(403, 'Student registration is currently closed.')
-    const hash = await hashPassword(input.password)
     return transaction(async () => {
-      const child = await one<{ id: string }>("INSERT INTO users (name, username, password_hash, role, managed_by, onboarding_step, onboarding_completed_at) VALUES ($1, $2, $3, 'Student', $4, 3, now()) ON CONFLICT (username) DO NOTHING RETURNING id", [input.name, input.username, hash, context.user.id])
-      if (!child) throw new ApiError(409, 'That username is taken. Try another one.', { username: 'That username is taken. Try another one.' })
-      await run('INSERT INTO student_profiles (user_id, education_level) VALUES ($1, $2)', [child.id, input.educationLevel])
-      await run("INSERT INTO parent_child_links (parent_id, student_email, student_id, status, responded_at) VALUES ($1, $2, $3, 'approved', now())", [context.user.id, input.username, child.id])
-      return { child: { id: child.id, name: input.name, username: input.username } }
+      // "!" is not a password hash, so nothing can ever match it.
+      const child = (await one<{ id: string }>("INSERT INTO users (name, password_hash, role, managed_by, onboarding_step, onboarding_completed_at) VALUES ($1, '!', 'Student', $2, 3, now()) RETURNING id", [input.name, context.user.id]))!
+      await run('INSERT INTO student_profiles (user_id, class_group) VALUES ($1, $2)', [child.id, input.classGroup])
+      await run("INSERT INTO parent_child_links (parent_id, student_email, student_id, status, responded_at) VALUES ($1, $2, $3, 'approved', now())", [context.user.id, `child:${child.id}`, child.id])
+      return { child: { id: child.id, name: input.name, classGroup: input.classGroup } }
     })
   })
-  add('PUT', 'children/:id/password', async context => {
-    const input = await context.body(z.object({ password: field.password, confirmPassword: z.string() }).refine(value => value.password === value.confirmPassword, { path: ['confirmPassword'], message: 'The passwords do not match.' }))
+  const ownChild = async (context: Context) => {
     await assertLinkedChild(context.user.id, context.params.id)
-    if (!await run('UPDATE users SET password_hash = $3, updated_at = now() WHERE id = $1 AND managed_by = $2', [context.params.id, context.user.id, await hashPassword(input.password)])) throw new ApiError(403, 'Your child manages the password for this account.')
-    await run('DELETE FROM sessions WHERE user_id = $1', [context.params.id])
+    if (!await one('SELECT 1 FROM users WHERE id = $1 AND managed_by = $2 AND is_active', [context.params.id, context.user.id])) throw new ApiError(403, 'Your child signs in to this account themselves.')
+  }
+  add('PUT', 'children/:id/class', async context => {
+    const { classGroup } = await context.body(z.object({ classGroup: z.enum(studentGroups, { error: 'Choose a class.' }) }))
+    await ownChild(context)
+    await run('INSERT INTO student_profiles (user_id, class_group) VALUES ($1, $2) ON CONFLICT (user_id) DO UPDATE SET class_group = $2', [context.params.id, classGroup])
+    return { classGroup }
+  })
+  add('POST', 'children/:id/session', async context => {
+    await ownChild(context)
+    // The parent is clearly set up, so returning lands on their pages and not on the welcome steps.
+    await run('UPDATE users SET onboarding_completed_at = COALESCE(onboarding_completed_at, now()) WHERE id = $1', [context.user.id])
+    await dropSession(context)
+    await startSession(context, context.params.id, false, context.user.id)
     return { ok: true }
   })
   add('POST', 'children/:id/enrollments', async context => {

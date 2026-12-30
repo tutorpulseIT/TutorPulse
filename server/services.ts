@@ -1,4 +1,5 @@
 import { one, rows, run, transaction } from './db'
+import { eligibleFor, notEligible } from '../lib/models'
 import { ApiError, notFound, type SessionUser } from './http'
 import type { PublicSettings } from '../lib/types'
 
@@ -51,9 +52,11 @@ export async function activeEnrollment(studentId: string, courseId: string) {
 export async function enroll(user: SessionUser, student: { id: string; name: string }, courseId: string) {
   const byParent = user.role === 'Parent'
   return transaction(async () => {
-    const course = await one<{ title: string; status: string; price_cents: number; enrollment_open: boolean; teacher_id: string | null }>('SELECT title, status, price_cents, enrollment_open, teacher_id FROM courses WHERE id = $1', [courseId])
+    const course = await one<{ title: string; status: string; price_cents: number; enrollment_open: boolean; teacher_id: string | null; student_group: string }>('SELECT title, status, price_cents, enrollment_open, teacher_id, student_group FROM courses WHERE id = $1', [courseId])
     if (!course || course.status !== 'approved') throw notFound('Course')
     if (!course.enrollment_open) throw new ApiError(409, 'Enrollment for this course is closed.')
+    const classGroup = (await one<{ class_group: string | null }>('SELECT class_group FROM student_profiles WHERE user_id = $1', [student.id]))?.class_group
+    if (!eligibleFor(course.student_group, classGroup)) throw new ApiError(403, notEligible('course', course.student_group, classGroup, byParent ? student.name : undefined))
     const free = course.price_cents === 0
     const enrollment = await one<{ id: string; status: string }>(`INSERT INTO enrollments AS e (course_id, student_id, status, payment_status, parent_id) VALUES ($1, $2, $3, $4, $5)
       ON CONFLICT (course_id, student_id) DO UPDATE SET parent_id = excluded.parent_id, status = CASE WHEN e.payment_status = 'paid' THEN 'active' ELSE excluded.status END WHERE e.status = 'cancelled' RETURNING id, status`, [courseId, student.id, free ? 'active' : 'pending', free ? 'paid' : 'pending', byParent ? user.id : null])

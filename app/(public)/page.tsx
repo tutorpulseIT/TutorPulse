@@ -21,7 +21,7 @@ const faqs = [
   ['Do I need an account to look around?', 'No. You can browse every published course and its curriculum. You only need an account to enroll.'],
   ['What does it cost?', 'Each course shows its own price, and teachers can also publish free courses. For paid courses, we confirm payment with you before the course opens.'],
   ['How do certificates work?', 'You receive one when you meet a course’s completion requirements. Each has its own code that anyone can check on this site.'],
-  ['My child has no email address. Can they join?', 'Yes. Create a parent account, open My Children, and create an account for your child with a username and password.'],
+  ['My child has no email address. Can they join?', 'Yes. Create a parent account, open My Children, add your child and choose their class. You open their learning from your own login.'],
   ['Can a parent see everything a student does?', 'Only once they are connected. Parents can then see progress, assignments and grades, and enroll their child in courses. They cannot change a student’s work.'],
   ['Can I teach here?', 'Yes. Register as a teacher, build your course and submit it. It may be reviewed before it is published.'],
 ]

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { studentGroups } from '../../lib/models'
 import { one, rows, run, transaction } from '../db'
 import { hashToken, randomToken } from '../auth'
 import { ApiError, field, like, notFound, paged, type Context, type Router } from '../http'
@@ -20,7 +21,7 @@ const series = (table: string, period: ReturnType<typeof range>, condition = 'tr
 
 type Report = { title: string; sql: string; filters: Array<'role' | 'course'> }
 const reports: Record<string, Report> = {
-  registrations: { title: 'User registrations', filters: ['role'], sql: `SELECT name AS "Name", COALESCE(email, username) AS "Email or username", role AS "Role", CASE WHEN is_active THEN 'Active' ELSE 'Deactivated' END AS "Status", to_char(created_at, 'YYYY-MM-DD') AS "Registered" FROM users WHERE created_at >= $1::date AND created_at < $2::date + 1 AND ($3::text IS NULL OR role = $3) AND $4::uuid IS NULL ORDER BY created_at DESC` },
+  registrations: { title: 'User registrations', filters: ['role'], sql: `SELECT name AS "Name", COALESCE(email, 'Child profile') AS "Email", role AS "Role", CASE WHEN is_active THEN 'Active' ELSE 'Deactivated' END AS "Status", to_char(created_at, 'YYYY-MM-DD') AS "Registered" FROM users WHERE created_at >= $1::date AND created_at < $2::date + 1 AND ($3::text IS NULL OR role = $3) AND $4::uuid IS NULL ORDER BY created_at DESC` },
   enrollments: { title: 'Course enrollments', filters: ['course'], sql: `SELECT u.name AS "Student", c.title AS "Course", t.name AS "Instructor", e.status AS "Status", to_char(e.created_at, 'YYYY-MM-DD') AS "Enrolled" FROM enrollments e JOIN users u ON u.id = e.student_id JOIN courses c ON c.id = e.course_id LEFT JOIN users t ON t.id = c.teacher_id WHERE e.created_at >= $1::date AND e.created_at < $2::date + 1 AND $3::text IS NULL AND ($4::uuid IS NULL OR c.id = $4) ORDER BY e.created_at DESC` },
   performance: { title: 'Academic performance', filters: ['course'], sql: `SELECT u.name AS "Student", c.title AS "Course", 'Quiz' AS "Type", q.title AS "Assessment", a.percent AS "Score %", to_char(a.submitted_at, 'YYYY-MM-DD') AS "Date" FROM quiz_attempts a JOIN quizzes q ON q.id = a.quiz_id JOIN courses c ON c.id = q.course_id JOIN users u ON u.id = a.student_id WHERE a.submitted_at >= $1::date AND a.submitted_at < $2::date + 1 AND $3::text IS NULL AND ($4::uuid IS NULL OR c.id = $4)
     UNION ALL SELECT u.name, c.title, 'Assignment', a.title, round(100 * s.marks / a.total_marks)::int, to_char(s.graded_at, 'YYYY-MM-DD') FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id JOIN courses c ON c.id = a.course_id JOIN users u ON u.id = s.student_id WHERE s.status = 'graded' AND s.graded_at >= $1::date AND s.graded_at < $2::date + 1 AND ($4::uuid IS NULL OR c.id = $4) ORDER BY 6 DESC` },
@@ -38,7 +39,8 @@ const settingsInput = z.object({
   registration: z.object({ Student: z.boolean(), Teacher: z.boolean(), Parent: z.boolean() }), moderation: z.boolean(), notifyAdmins: z.boolean(), notifyParents: z.boolean(),
 })
 const announcementInput = z.object({ title: field.text('Title', 150, 3), body: field.text('Message', 5000, 3), audience: z.enum(['All', 'Student', 'Teacher', 'Parent']) })
-const categoryInput = z.object({ name: field.text('Category name', 60, 2), description: field.optionalText('Description', 300) })
+const categoryInput = z.object({ name: field.text('Category name', 60, 2), description: field.optionalText('Description', 300), extracurricular: z.union([z.boolean(), z.literal('on')]).transform(Boolean).optional() })
+const programInput = z.object({ title: field.text('Program title', 120, 3), description: field.optionalText('Description', 1000), level: z.enum(['preprimary', 'school', 'intermediate', 'diploma'], { error: 'Choose a level.' }), studentGroup: z.enum(['All', ...studentGroups]).default('All'), published: z.boolean(), courseIds: z.array(field.id).min(1, 'Add at least one course.').max(30, 'Use 30 courses or fewer.') })
 const uniqueName = (error: unknown) => { throw (error as { code?: string }).code === '23505' ? new ApiError(409, 'That name is already in use.', { name: 'That name is already in use.' }) : error }
 
 export function adminRoutes(router: Router) {
@@ -62,16 +64,16 @@ export function adminRoutes(router: Router) {
   add('GET', 'users', async context => {
     const page = context.page(15)
     const status = context.choice('status', ['active', 'inactive'] as const)
-    return paged(await rows<{ total: number }>(`SELECT u.id, u.name, COALESCE(u.email, u.username) AS email, u.role, u.is_active AS "isActive", u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt", u.avatar_file_id AS "avatarFileId", sp.education_level AS "educationLevel", tp.expertise,
+    return paged(await rows<{ total: number }>(`SELECT u.id, u.name, COALESCE(u.email, 'Child profile') AS email, u.role, u.is_active AS "isActive", u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt", u.avatar_file_id AS "avatarFileId", sp.education_level AS "educationLevel", tp.expertise,
       (SELECT count(*)::int FROM enrollments e WHERE e.student_id = u.id AND e.status IN ('active', 'completed')) AS "enrollmentCount",
       (SELECT count(*)::int FROM courses c WHERE c.teacher_id = u.id) AS "courseCount", (SELECT count(*)::int FROM courses c WHERE c.teacher_id = u.id AND c.status = 'approved') AS "publishedCount",
       (SELECT count(DISTINCT e.student_id)::int FROM enrollments e JOIN courses c ON c.id = e.course_id WHERE c.teacher_id = u.id AND e.status IN ('active', 'completed')) AS "studentCount",
       (SELECT count(*)::int FROM parent_child_links l WHERE l.parent_id = u.id AND l.status = 'approved') AS "childCount", (SELECT count(*)::int FROM parent_child_links l WHERE l.parent_id = u.id AND l.status = 'pending') AS "pendingLinks", count(*) OVER ()::int AS total
       FROM users u LEFT JOIN student_profiles sp ON sp.user_id = u.id LEFT JOIN teacher_profiles tp ON tp.user_id = u.id
-      WHERE ($1::text IS NULL OR u.name ILIKE $1 OR COALESCE(u.email, u.username) ILIKE $1) AND ($2::text IS NULL OR u.role = $2) AND ($3::text IS NULL OR u.is_active = ($3 = 'active')) ORDER BY u.created_at DESC, u.id LIMIT $4 OFFSET $5`, [like(context.text('q')), context.choice('role', roles), status, page.size, page.offset]), page)
+      WHERE ($1::text IS NULL OR u.name ILIKE $1 OR COALESCE(u.email, 'Child profile') ILIKE $1) AND ($2::text IS NULL OR u.role = $2) AND ($3::text IS NULL OR u.is_active = ($3 = 'active')) ORDER BY u.created_at DESC, u.id LIMIT $4 OFFSET $5`, [like(context.text('q')), context.choice('role', roles), status, page.size, page.offset]), page)
   })
   add('GET', 'users/:id', async context => {
-    const user = await one<{ id: string; role: string }>(`SELECT u.id, u.name, u.email, u.username, u.role, u.phone, u.is_active AS "isActive", u.avatar_file_id AS "avatarFileId", u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt", u.onboarding_completed_at AS "onboardedAt", sp.education_level AS "educationLevel", tp.biography, tp.expertise, tp.subjects, tp.experience_years AS "experienceYears", tp.qualifications
+    const user = await one<{ id: string; role: string }>(`SELECT u.id, u.name, u.email, u.username, u.role, u.phone, u.is_active AS "isActive", u.avatar_file_id AS "avatarFileId", u.created_at AS "createdAt", u.last_active_at AS "lastActiveAt", u.onboarding_completed_at AS "onboardedAt", sp.education_level AS "educationLevel", sp.class_group AS "classGroup", tp.biography, tp.expertise, tp.subjects, tp.experience_years AS "experienceYears", tp.qualifications
       FROM users u LEFT JOIN student_profiles sp ON sp.user_id = u.id LEFT JOIN teacher_profiles tp ON tp.user_id = u.id WHERE u.id = $1`, [context.params.id])
     if (!user) throw notFound('User')
     return {
@@ -80,6 +82,17 @@ export function adminRoutes(router: Router) {
       averages: user.role === 'Student' ? await averages(user.id) : null,
       links: await rows(`SELECT l.id, l.status, l.created_at AS "createdAt", COALESCE(p.name, l.parent_email) AS "parentName", p.id AS "parentId", s.name AS "studentName", s.id AS "studentId", l.student_email AS "studentEmail" FROM parent_child_links l LEFT JOIN users p ON p.id = l.parent_id LEFT JOIN users s ON s.id = l.student_id WHERE l.parent_id = $1 OR l.student_id = $1 ORDER BY l.created_at DESC`, [user.id]),
     }
+  })
+  // Students cannot change their own class, so moving up a year or fixing a wrong choice is done here.
+  add('PUT', 'users/:id/class', async context => {
+    const { classGroup } = await context.body(z.object({ classGroup: z.enum(studentGroups, { error: 'Choose a class.' }) }))
+    await transaction(async () => {
+      const user = await one<{ name: string; previous: string | null }>("SELECT name, (SELECT class_group FROM student_profiles WHERE user_id = u.id) AS previous FROM users u WHERE id = $1 AND role = 'Student' FOR UPDATE", [context.params.id])
+      if (!user) throw notFound('Student')
+      await run('INSERT INTO student_profiles (user_id, class_group) VALUES ($1, $2) ON CONFLICT (user_id) DO UPDATE SET class_group = $2', [context.params.id, classGroup])
+      await audit(context.user, 'user.class_changed', { type: 'user', id: context.params.id, label: user.name }, { from: user.previous, to: classGroup })
+    })
+    return { ok: true }
   })
   add('PUT', 'users/:id/status', async context => {
     const { active } = await context.body(z.object({ active: z.boolean() }))
@@ -96,10 +109,11 @@ export function adminRoutes(router: Router) {
   add('POST', 'users/:id/reset-link', async context => {
     const token = randomToken()
     await transaction(async () => {
-      const user = await one<{ name: string; role: string; is_active: boolean }>('SELECT name, role, is_active FROM users WHERE id = $1 FOR UPDATE', [context.params.id])
+      const user = await one<{ name: string; role: string; is_active: boolean; email: string | null }>('SELECT name, role, is_active, email FROM users WHERE id = $1 FOR UPDATE', [context.params.id])
       if (!user) throw notFound('User')
       if (user.role === 'Admin') throw new ApiError(409, 'Administrators change their own password from My account.')
       if (!user.is_active) throw new ApiError(409, 'Activate this account first.')
+      if (!user.email) throw new ApiError(409, 'This is a child profile without a sign-in. The parent opens it from their account.')
       await run('DELETE FROM password_reset_tokens WHERE user_id = $1', [context.params.id])
       await run("INSERT INTO password_reset_tokens (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '24 hours')", [await hashToken(token), context.params.id])
       await audit(context.user, 'user.reset_link_created', { type: 'user', id: context.params.id, label: user.name })
@@ -170,6 +184,7 @@ export function adminRoutes(router: Router) {
   })
   add('DELETE', 'courses/:id', async context => {
     await transaction(async () => {
+      if (await one('SELECT 1 FROM program_courses WHERE course_id = $1', [context.params.id])) throw new ApiError(409, 'This course is part of a program. Remove it from the program first.')
       const course = await one<{ title: string }>('DELETE FROM courses c WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM enrollments e WHERE e.course_id = c.id) RETURNING title', [context.params.id])
       if (!course) throw new ApiError(409, 'This course has enrollment records or no longer exists. Archive it instead so student history is kept.')
       await audit(context.user, 'course.deleted', { type: 'course', id: context.params.id, label: course.title })
@@ -177,11 +192,11 @@ export function adminRoutes(router: Router) {
     return { ok: true }
   })
 
-  add('GET', 'categories', async () => ({ categories: await rows(`SELECT k.id, k.name, k.description, (SELECT count(*)::int FROM courses c WHERE c.category_id = k.id) AS "courseCount", COALESCE((SELECT json_agg(json_build_object('id', s.id, 'name', s.name, 'courseCount', (SELECT count(*) FROM courses c WHERE c.subject_id = s.id)) ORDER BY s.name) FROM subjects s WHERE s.category_id = k.id), '[]') AS subjects FROM categories k ORDER BY k.name`) }))
+  add('GET', 'categories', async () => ({ categories: await rows(`SELECT k.id, k.name, k.description, k.extracurricular, (SELECT count(*)::int FROM courses c WHERE c.category_id = k.id) AS "courseCount", COALESCE((SELECT json_agg(json_build_object('id', s.id, 'name', s.name, 'courseCount', (SELECT count(*) FROM courses c WHERE c.subject_id = s.id)) ORDER BY s.name) FROM subjects s WHERE s.category_id = k.id), '[]') AS subjects FROM categories k ORDER BY k.name`) }))
   add('POST', 'categories', async context => {
     const input = await context.body(categoryInput)
     return transaction(async () => {
-      const category = await one<{ id: string }>('INSERT INTO categories (name, description) VALUES ($1, $2) RETURNING id', [input.name, input.description]).catch(uniqueName)
+      const category = await one<{ id: string }>('INSERT INTO categories (name, description, extracurricular) VALUES ($1, $2, $3) RETURNING id', [input.name, input.description, input.extracurricular ?? false]).catch(uniqueName)
       await audit(context.user, 'category.created', { type: 'category', id: category!.id, label: input.name })
       return { category }
     })
@@ -189,7 +204,7 @@ export function adminRoutes(router: Router) {
   add('PUT', 'categories/:id', async context => {
     const input = await context.body(categoryInput)
     await transaction(async () => {
-      if (!await run('UPDATE categories SET name = $2, description = $3 WHERE id = $1', [context.params.id, input.name, input.description]).catch(uniqueName)) throw notFound('Category')
+      if (!await run('UPDATE categories SET name = $2, description = $3, extracurricular = COALESCE($4, extracurricular) WHERE id = $1', [context.params.id, input.name, input.description, input.extracurricular ?? null]).catch(uniqueName)) throw notFound('Category')
       await audit(context.user, 'category.updated', { type: 'category', id: context.params.id, label: input.name })
     })
     return { ok: true }
@@ -223,10 +238,53 @@ export function adminRoutes(router: Router) {
     return { ok: true }
   })
 
+  add('GET', 'programs', async () => ({
+    programs: await rows(`SELECT p.id, p.title, p.description, p.level, p.student_group AS "studentGroup", p.published, (SELECT count(*)::int FROM program_enrollments m WHERE m.program_id = p.id) AS "studentCount",
+      COALESCE(sum(c.credits), 0)::int AS credits, COALESCE(json_agg(json_build_object('id', c.id, 'title', c.title) ORDER BY pc.position) FILTER (WHERE c.id IS NOT NULL), '[]') AS courses
+      FROM programs p LEFT JOIN program_courses pc ON pc.program_id = p.id LEFT JOIN courses c ON c.id = pc.course_id GROUP BY p.id ORDER BY array_position(ARRAY['preprimary', 'school', 'intermediate', 'diploma'], p.level), p.title`),
+    courses: await rows("SELECT id, title, credits, student_group AS \"studentGroup\" FROM courses WHERE status = 'approved' ORDER BY lower(title)"),
+  }))
+  const saveProgram = async (context: Context, id: string | null) => {
+    const input = await context.body(programInput)
+    const courseIds = [...new Set(input.courseIds)]
+    return transaction(async () => {
+      let joined = false
+      if (id) {
+        if (!await one('SELECT 1 FROM programs WHERE id = $1 FOR UPDATE', [id])) throw notFound('Program')
+        const current = (await rows<{ course_id: string }>('SELECT course_id FROM program_courses WHERE program_id = $1', [id])).map(row => row.course_id)
+        joined = Boolean(await one('SELECT 1 FROM program_enrollments WHERE program_id = $1', [id]))
+        // Students joined for a fixed list, so it cannot change under them.
+        if (joined && (current.length !== courseIds.length || courseIds.some(courseId => !current.includes(courseId)))) throw new ApiError(409, 'Students have joined this program, so its courses cannot change. Create a new program instead.', { courseIds: 'Students have joined this program, so its courses cannot change.' })
+      }
+      if (!joined && (await rows("SELECT 1 FROM courses WHERE id = ANY($1::uuid[]) AND status = 'approved'", [courseIds])).length !== courseIds.length) throw new ApiError(400, 'Every course in a program must be published.', { courseIds: 'Every course in a program must be published.' })
+      const values = [input.title, input.description, input.level, input.published, input.studentGroup]
+      const programId = id ?? (await one<{ id: string }>('INSERT INTO programs (title, description, level, published, student_group) VALUES ($1, $2, $3, $4, $5) RETURNING id', values).catch(uniqueName))!.id
+      if (id) await run('UPDATE programs SET title = $2, description = $3, level = $4, published = $5, student_group = $6 WHERE id = $1', [id, ...values]).catch(uniqueName)
+      if (!joined) {
+        await run('DELETE FROM program_courses WHERE program_id = $1', [programId])
+        await run('INSERT INTO program_courses (program_id, course_id, position) SELECT $1, x.id, x.position FROM unnest($2::uuid[]) WITH ORDINALITY AS x(id, position)', [programId, courseIds])
+      }
+      await audit(context.user, id ? 'program.updated' : 'program.created', { type: 'program', id: programId, label: input.title })
+      return { id: programId }
+    })
+  }
+  add('POST', 'programs', async context => saveProgram(context, null))
+  add('PUT', 'programs/:id', async context => saveProgram(context, context.params.id))
+  add('DELETE', 'programs/:id', async context => {
+    await transaction(async () => {
+      const program = await one<{ title: string; joined: boolean }>('SELECT title, EXISTS (SELECT 1 FROM program_enrollments WHERE program_id = p.id) AS joined FROM programs p WHERE id = $1 FOR UPDATE', [context.params.id])
+      if (!program) throw notFound('Program')
+      if (program.joined) throw new ApiError(409, 'Students have joined this program. Unpublish it instead so their records are kept.')
+      await run('DELETE FROM programs WHERE id = $1', [context.params.id])
+      await audit(context.user, 'program.deleted', { type: 'program', id: context.params.id, label: program.title })
+    })
+    return { ok: true }
+  })
+
   add('GET', 'enrollments', async context => {
     const page = context.page(15)
-    return paged(await rows<{ total: number }>(`SELECT e.id, e.status, e.payment_status AS "paymentStatus", e.created_at AS "createdAt", e.completed_at AS "completedAt", u.id AS "studentId", u.name AS "studentName", COALESCE(u.email, u.username) AS "studentEmail", c.id AS "courseId", c.title AS "courseTitle", c.price_cents AS "priceCents", t.name AS instructor, count(*) OVER ()::int AS total
-      FROM enrollments e JOIN users u ON u.id = e.student_id JOIN courses c ON c.id = e.course_id LEFT JOIN users t ON t.id = c.teacher_id WHERE ($1::text IS NULL OR u.name ILIKE $1 OR COALESCE(u.email, u.username) ILIKE $1 OR c.title ILIKE $1) AND ($2::text IS NULL OR e.status = $2) AND ($3::uuid IS NULL OR c.id = $3) ORDER BY e.created_at DESC, e.id LIMIT $4 OFFSET $5`,
+    return paged(await rows<{ total: number }>(`SELECT e.id, e.status, e.payment_status AS "paymentStatus", e.created_at AS "createdAt", e.completed_at AS "completedAt", u.id AS "studentId", u.name AS "studentName", COALESCE(u.email, 'Child profile') AS "studentEmail", c.id AS "courseId", c.title AS "courseTitle", c.price_cents AS "priceCents", t.name AS instructor, count(*) OVER ()::int AS total
+      FROM enrollments e JOIN users u ON u.id = e.student_id JOIN courses c ON c.id = e.course_id LEFT JOIN users t ON t.id = c.teacher_id WHERE ($1::text IS NULL OR u.name ILIKE $1 OR COALESCE(u.email, 'Child profile') ILIKE $1 OR c.title ILIKE $1) AND ($2::text IS NULL OR e.status = $2) AND ($3::uuid IS NULL OR c.id = $3) ORDER BY e.created_at DESC, e.id LIMIT $4 OFFSET $5`,
     [like(context.text('q')), context.choice('status', ['pending', 'active', 'completed', 'cancelled']), context.uuid('course'), page.size, page.offset]), page)
   })
   add('PUT', 'enrollments/:id', async context => {

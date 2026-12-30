@@ -1,11 +1,13 @@
 import { z } from 'zod'
 import { one, rows, run, transaction } from '../db'
 import { rateLimit } from '../auth'
-import { ApiError, field, notFound, type Context, type Router } from '../http'
+import { ApiError, field, isUuid, notFound, type Context, type Router } from '../http'
 import { activeEnrollment, assertOwnFile, enroll, getSettings, notify, notifyParents } from '../services'
 import { achievementMetrics, awardAchievements, evaluateCompletion } from '../progress'
 import { analytics, ensureReminders, overview, studentAchievements, studentAnnouncements, studentAssignments, studentCourses, studentQuizzes, studentResults } from '../academic'
 import { courseCardColumns, courseCardJoins, curriculum } from './public'
+import { joinProgram, studentPrograms } from '../programs'
+import { studentGroups } from '../../lib/models'
 
 const student = ['Student'] as const
 type Attempt = { id: string; quiz_id: string; student_id: string; question_order: string[]; started_at: Date; expires_at: Date | null; submitted_at: Date | null; score: number; max_score: number; percent: number; passed: boolean }
@@ -72,15 +74,35 @@ export function studentRoutes(router: Router) {
   add('GET', 'dashboard', async context => {
     await closeExpired(context.user.id)
     await ensureReminders(context.user)
-    const [data, recommended] = await Promise.all([overview(context.user.id), rows(`SELECT ${courseCardColumns} FROM courses c ${courseCardJoins} WHERE c.status = 'approved' AND c.visibility = 'public' AND c.enrollment_open AND NOT EXISTS (SELECT 1 FROM enrollments e WHERE e.course_id = c.id AND e.student_id = $1 AND e.status <> 'cancelled')
+    const [data, recommended] = await Promise.all([overview(context.user.id), rows(`SELECT ${courseCardColumns} FROM courses c ${courseCardJoins} WHERE c.status = 'approved' AND c.visibility = 'public' AND c.enrollment_open
+      AND (c.student_group = 'All' OR COALESCE((SELECT class_group FROM student_profiles WHERE user_id = $1), c.student_group) = c.student_group) AND NOT EXISTS (SELECT 1 FROM enrollments e WHERE e.course_id = c.id AND e.student_id = $1 AND e.status <> 'cancelled')
       ORDER BY EXISTS (SELECT 1 FROM lessons l WHERE l.course_id = c.id) DESC, (k.name = ANY(COALESCE((SELECT preferred_subjects || interests FROM student_profiles WHERE user_id = $1), '{}'))) DESC NULLS LAST, c.published_at DESC LIMIT 3`, [context.user.id])])
-    return { ...data, recommended }
+    return { ...data, recommended, programs: (await studentPrograms(context.user.id)).filter(program => program.enrolledAt) }
   })
   add('GET', 'courses', async context => ({ courses: await studentCourses(context.user.id) }))
 
   add('POST', 'enrollments', async context => {
     const { courseId } = await context.body(z.object({ courseId: field.id }))
     return enroll(context.user, context.user, courseId)
+  })
+
+  add('GET', 'class', async context => ({ classGroup: (await one<{ class_group: string | null }>('SELECT class_group FROM student_profiles WHERE user_id = $1', [context.user.id]))?.class_group ?? null }))
+  add('PUT', 'class', async context => {
+    const { classGroup } = await context.body(z.object({ classGroup: z.enum(studentGroups, { error: 'Choose your class.' }) }))
+    // Set once by the student. Otherwise switching class would open every other class's courses.
+    if (!await run(`INSERT INTO student_profiles AS s (user_id, class_group) VALUES ($1, $2) ON CONFLICT (user_id) DO UPDATE SET class_group = $2
+      WHERE s.class_group IS NULL OR s.class_group = $2`, [context.user.id, classGroup])) throw new ApiError(403, 'Your class is already set. Ask your parent or TutorPulse support to change it.')
+    return { classGroup }
+  })
+  // Everything for the student's class, academic and extracurricular, with where the student stands in each.
+  add('GET', 'class-courses', async context => ({ courses: await rows(`SELECT ${courseCardColumns}, e.status, (SELECT code FROM certificates x WHERE x.course_id = c.id AND x.student_id = $1) AS "certificateCode"
+    FROM courses c ${courseCardJoins} JOIN student_profiles s ON s.user_id = $1 LEFT JOIN enrollments e ON e.course_id = c.id AND e.student_id = $1 AND e.status <> 'cancelled'
+    WHERE c.student_group IN (s.class_group, 'All') AND c.status = 'approved' AND (c.visibility = 'public' OR e.id IS NOT NULL) AND (c.enrollment_open OR e.id IS NOT NULL)
+    ORDER BY c.student_group = 'All', lower(c.title)`, [context.user.id]) }))
+  add('GET', 'programs', async context => ({ programs: await studentPrograms(context.user.id) }))
+  add('POST', 'programs/:id/enrollment', async context => {
+    if (!isUuid(context.params.id)) throw notFound('Program')
+    return joinProgram(context.user, context.params.id)
   })
 
   add('GET', 'courses/:id', async context => {
@@ -240,7 +262,7 @@ export function studentRoutes(router: Router) {
     const [items, metrics] = await Promise.all([studentAchievements(context.user.id), achievementMetrics(context.user.id)])
     return { achievements: items.map(item => ({ ...item, current: Math.min(item.target, Math.floor(metrics[item.metric])) })) }
   })
-  add('GET', 'certificates', async context => ({ certificates: await rows(`SELECT id, code, course_id AS "courseId", student_name AS "studentName", course_title AS "courseTitle", completed_at AS "completedAt", issued_at AS "issuedAt" FROM certificates WHERE student_id = $1 ORDER BY issued_at DESC`, [context.user.id]), platform: (await getSettings()).name }))
+  add('GET', 'certificates', async context => ({ certificates: await rows(`SELECT id, code, course_id AS "courseId", kind, program_level AS "programLevel", credits, student_name AS "studentName", course_title AS "courseTitle", completed_at AS "completedAt", issued_at AS "issuedAt" FROM certificates WHERE student_id = $1 ORDER BY issued_at DESC`, [context.user.id]), platform: (await getSettings()).name }))
   add('GET', 'announcements', async context => ({ announcements: await studentAnnouncements(context.user.id, 'Student') }))
 
   add('GET', 'bookmarks', async context => ({ bookmarks: await rows(`SELECT b.id, b.created_at AS "createdAt", CASE WHEN b.course_id IS NOT NULL THEN 'course' WHEN b.lesson_id IS NOT NULL THEN 'lesson' ELSE 'resource' END AS kind, COALESCE(c.title, l.title, r.title) AS title, lc.title AS "courseTitle",

@@ -73,13 +73,16 @@ function PreferenceForm({ data }: { data: ProfileData }) {
 }
 export function PasswordCard() {
   const { toast } = useFeedback()
+  const { user } = useSession()
   const save = useAction(async (form: HTMLFormElement) => { await api('account/password', { method: 'PUT', body: Object.fromEntries(new FormData(form)) }); form.reset(); toast('Password changed. Other devices were signed out.') })
+  // A child profile has no password of its own.
+  if (user && !user.email) return null
   return <Card title="Password"><form className="stack-md" style={{ maxWidth: 420 }} noValidate onSubmit={event => { event.preventDefault(); void save.run(event.currentTarget) }}><PasswordField name="currentPassword" label="Current password" autoComplete="current-password" error={save.fields.currentPassword} /><PasswordField name="password" label="New password" autoComplete="new-password" hint="At least 8 characters, with a letter and a number." error={save.fields.password} /><PasswordField name="confirmPassword" label="Confirm new password" autoComplete="new-password" error={save.fields.confirmPassword} />{save.error && !Object.keys(save.fields).length && <Alert tone="error">{save.error}</Alert>}<div><Button type="submit" busy={save.busy}>Change password</Button></div></form></Card>
 }
 export function AccountCard() {
   const { user, signOut } = useSession()
   const leave = useAction(signOut)
-  return <Card title="Account"><div className="spread"><div><div className="strong">{user?.email ?? user?.username}</div><span className="muted small">{user?.role} account. To close your account, <Link href="/contact">contact support</Link>.</span></div><Button variant="secondary" busy={leave.busy} onClick={() => void leave.run()}>Sign out</Button></div>{leave.error && <Alert tone="error">{leave.error}</Alert>}</Card>
+  return <Card title="Account"><div className="spread"><div><div className="strong">{user?.email ?? 'Child profile'}</div><span className="muted small">{user?.role} account. To close your account, <Link href="/contact">contact support</Link>.</span></div><Button variant="secondary" busy={leave.busy} onClick={() => void leave.run()}>Sign out</Button></div>{leave.error && <Alert tone="error">{leave.error}</Alert>}</Card>
 }
 
 type Notification = { id: string; type: string; title: string; body: string; link: string | null; readAt: string | null; createdAt: string }

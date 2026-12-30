@@ -120,7 +120,7 @@ test('reports, analytics and exports', async () => {
   await admin.get('admin/reports/constructor', 404)
   await admin.get('admin/reports/activity?from=2026-02-01&to=2026-01-01', 400)
   const csv = await (await admin.raw('GET', 'admin/reports/registrations?format=csv&role=Student')).text()
-  assert.match(csv, /"Name","Email or username","Role"/); assert.match(csv, /"'=HYPERLINK/)
+  assert.match(csv, /"Name","Email","Role"/); assert.match(csv, /"'=HYPERLINK/)
   const year = new Date().getFullYear()
   for (const query of ['', `?from=${year - 1}-01-01&to=${year}-12-31`]) { await admin.get(`admin/analytics${query}`); await admin.get(`admin/dashboard${query}`) }
   await admin.get('admin/support'); await admin.get('admin/enrollments?status=pending')

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { studentGroups } from '../../lib/models'
 import { one, rows, run, transaction } from '../db'
 import { ApiError, field, like, notFound, paged, type Context, type Router } from '../http'
 import { adminIds, assertOwnFile, courseStudentIds, getSettings, notify, notifyParents, ownedCourse, parentIds } from '../services'
@@ -10,6 +11,7 @@ const courseInput = z.object({
   difficulty: z.enum(['Beginner', 'Intermediate', 'Advanced']).nullable().default(null), durationMinutes: z.number().int().min(1, 'Enter a duration above zero.').max(100_000).nullable().default(null),
   thumbnailFileId: field.id.nullable().default(null), priceCents: z.number().int().min(0, 'Enter a price of zero or more.').max(100_000_000).default(0),
   objectives: z.array(field.text('Objective', 300)).max(20, 'Use 20 objectives or fewer.').default([]), prerequisites: field.optionalText('Prerequisites', 2000),
+  credits: z.number({ error: 'Enter the credits.' }).int('Use whole credits.').min(1, 'Use at least 1 credit.').max(60, 'Use 60 credits or fewer.').default(5), studentGroup: z.enum(['All', ...studentGroups]).default('All'),
   visibility: z.enum(['public', 'unlisted']).default('public'), enrollmentOpen: z.boolean().default(true), sequentialLessons: z.boolean().default(false), requireAssessments: z.boolean().default(false),
 })
 const moduleInput = z.object({ title: field.text('Module title', 150), description: field.optionalText('Description', 2000) })
@@ -89,7 +91,7 @@ export async function publishingIssues(courseId: string) {
 }
 
 export async function builderCourse(courseId: string) {
-  const course = await one(`SELECT c.id, c.title, c.description, c.category_id AS "categoryId", c.subject_id AS "subjectId", c.difficulty, c.duration_minutes AS "durationMinutes", c.thumbnail_file_id AS "thumbnailFileId", c.price_cents AS "priceCents", c.objectives, c.prerequisites, c.visibility,
+  const course = await one(`SELECT c.id, c.title, c.description, c.category_id AS "categoryId", c.subject_id AS "subjectId", c.difficulty, c.duration_minutes AS "durationMinutes", c.thumbnail_file_id AS "thumbnailFileId", c.price_cents AS "priceCents", c.credits, c.student_group AS "studentGroup", c.objectives, c.prerequisites, c.visibility,
     c.enrollment_open AS "enrollmentOpen", c.sequential_lessons AS "sequentialLessons", c.require_assessments AS "requireAssessments", c.status, c.review_note AS "reviewNote", c.submitted_at AS "submittedAt", c.updated_at AS "updatedAt", k.name AS category, t.name AS instructor,
     (SELECT count(*)::int FROM enrollments WHERE course_id = c.id) AS "enrollmentCount" FROM courses c LEFT JOIN categories k ON k.id = c.category_id LEFT JOIN users t ON t.id = c.teacher_id WHERE c.id = $1`, [courseId])
   const modules = await rows<{ id: string }>('SELECT id, title, description FROM course_modules WHERE course_id = $1 ORDER BY position, created_at', [courseId])
@@ -145,8 +147,8 @@ export function teacherRoutes(router: Router) {
     const input = await context.body(courseInput)
     await assertOwnFile(context.user, input.thumbnailFileId, 'thumbnail')
     if (input.subjectId && !await one('SELECT 1 FROM subjects WHERE id = $1 AND category_id = $2', [input.subjectId, input.categoryId])) throw new ApiError(400, 'Choose a subject from the selected category.')
-    await run(`UPDATE courses SET title = $2, description = $3, category_id = $4, subject_id = $5, difficulty = $6, duration_minutes = $7, thumbnail_file_id = $8, price_cents = $9, objectives = $10, prerequisites = $11, visibility = $12, enrollment_open = $13, sequential_lessons = $14, require_assessments = $15, updated_at = now() WHERE id = $1`,
-      [context.params.id, input.title, input.description, input.categoryId, input.subjectId, input.difficulty, input.durationMinutes, input.thumbnailFileId, input.priceCents, input.objectives, input.prerequisites, input.visibility, input.enrollmentOpen, input.sequentialLessons, input.requireAssessments])
+    await run(`UPDATE courses SET title = $2, description = $3, category_id = $4, subject_id = $5, difficulty = $6, duration_minutes = $7, thumbnail_file_id = $8, price_cents = $9, objectives = $10, prerequisites = $11, visibility = $12, enrollment_open = $13, sequential_lessons = $14, require_assessments = $15, credits = $16, student_group = $17, updated_at = now() WHERE id = $1`,
+      [context.params.id, input.title, input.description, input.categoryId, input.subjectId, input.difficulty, input.durationMinutes, input.thumbnailFileId, input.priceCents, input.objectives, input.prerequisites, input.visibility, input.enrollmentOpen, input.sequentialLessons, input.requireAssessments, input.credits, input.studentGroup])
     return { ok: true }
   })
   add('POST', 'courses/:id/status', async context => {
@@ -166,6 +168,7 @@ export function teacherRoutes(router: Router) {
   })
   add('DELETE', 'courses/:id', async context => {
     await ownedCourse(context.user, context.params.id)
+    if (await one('SELECT 1 FROM program_courses WHERE course_id = $1', [context.params.id])) throw new ApiError(409, 'This course is part of a program. Ask an administrator to remove it from the program first.')
     if (!await run('DELETE FROM courses c WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM enrollments e WHERE e.course_id = c.id)', [context.params.id])) throw new ApiError(409, 'This course has enrollment records. Archive it instead so student history is kept.')
     return { ok: true }
   })
@@ -224,10 +227,10 @@ export function teacherRoutes(router: Router) {
 
   add('GET', 'students', async context => {
     const page = context.page(15)
-    return paged(await rows<{ total: number }>(`SELECT u.id, u.name, COALESCE(u.email, u.username) AS email, u.avatar_file_id AS "avatarFileId", c.id AS "courseId", c.title AS "courseTitle", e.created_at AS "enrolledAt", e.status, e.last_accessed_at AS "lastAccessedAt",
+    return paged(await rows<{ total: number }>(`SELECT u.id, u.name, COALESCE(u.email, 'Child profile') AS email, u.avatar_file_id AS "avatarFileId", c.id AS "courseId", c.title AS "courseTitle", e.created_at AS "enrolledAt", e.status, e.last_accessed_at AS "lastAccessedAt",
       COALESCE((SELECT round(100.0 * count(p.completed_at) / NULLIF(count(*), 0))::int FROM lessons l LEFT JOIN lesson_progress p ON p.lesson_id = l.id AND p.student_id = u.id WHERE l.course_id = c.id), 0) AS progress,
       (SELECT round(avg(best))::int FROM (SELECT max(a.percent) AS best FROM quiz_attempts a JOIN quizzes q ON q.id = a.quiz_id WHERE q.course_id = c.id AND a.student_id = u.id AND a.submitted_at IS NOT NULL GROUP BY q.id) x) AS "quizAverage", count(*) OVER ()::int AS total
-      FROM enrollments e JOIN courses c ON c.id = e.course_id JOIN users u ON u.id = e.student_id WHERE c.teacher_id = $1 AND e.status IN ('active', 'completed') AND ($2::text IS NULL OR u.name ILIKE $2 OR COALESCE(u.email, u.username) ILIKE $2) AND ($3::uuid IS NULL OR c.id = $3) ORDER BY e.created_at DESC, e.id LIMIT $4 OFFSET $5`,
+      FROM enrollments e JOIN courses c ON c.id = e.course_id JOIN users u ON u.id = e.student_id WHERE c.teacher_id = $1 AND e.status IN ('active', 'completed') AND ($2::text IS NULL OR u.name ILIKE $2 OR COALESCE(u.email, 'Child profile') ILIKE $2) AND ($3::uuid IS NULL OR c.id = $3) ORDER BY e.created_at DESC, e.id LIMIT $4 OFFSET $5`,
     [context.user.id, like(context.text('q')), context.uuid('course'), page.size, page.offset]), page)
   })
   add('GET', 'students/:id', async context => {
@@ -235,7 +238,7 @@ export function teacherRoutes(router: Router) {
     if (!own.size) throw notFound('Student')
     const mine = <T extends object>(items: T[]) => items.filter(item => own.has((item as { courseId: string }).courseId))
     const [student, courses, assignments, quizzes, results, daily] = await Promise.all([
-      one('SELECT u.id, u.name, COALESCE(u.email, u.username) AS email, u.avatar_file_id AS "avatarFileId", p.education_level AS "educationLevel" FROM users u LEFT JOIN student_profiles p ON p.user_id = u.id WHERE u.id = $1', [context.params.id]),
+      one('SELECT u.id, u.name, COALESCE(u.email, \'Child profile\') AS email, u.avatar_file_id AS "avatarFileId", p.education_level AS "educationLevel" FROM users u LEFT JOIN student_profiles p ON p.user_id = u.id WHERE u.id = $1', [context.params.id]),
       studentCourses(context.params.id), studentAssignments(context.params.id), studentQuizzes(context.params.id), studentResults(context.params.id), courseDailyActivity(context.user.id, context.params.id),
     ])
     return { student, courses: courses.filter(course => own.has(course.id)), assignments: mine(assignments), quizzes: mine(quizzes), results: mine(results), daily }

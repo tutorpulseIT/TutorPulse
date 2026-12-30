@@ -3,9 +3,9 @@ import type { SessionUser } from './http'
 import { notify } from './services'
 import { achievements, streak } from './progress'
 
-export type StudentCourse = { id: string; title: string; status: string; progress: number; completedLessons: number; totalLessons: number; seconds: number; lastAccessedAt: Date | null }
+export type StudentCourse = { id: string; title: string; status: string; progress: number; completedLessons: number; totalLessons: number; seconds: number; credits: number; creditsEarned: number | null; lastAccessedAt: Date | null }
 
-export const studentCourses = (studentId: string) => rows<StudentCourse>(`SELECT c.id, c.title, c.description, c.thumbnail_file_id AS "thumbnailFileId", k.name AS category, t.name AS instructor, e.status, e.created_at AS "enrolledAt", e.completed_at AS "completedAt", e.last_accessed_at AS "lastAccessedAt",
+export const studentCourses = (studentId: string) => rows<StudentCourse>(`SELECT c.id, c.title, c.description, c.thumbnail_file_id AS "thumbnailFileId", k.name AS category, t.name AS instructor, c.credits, e.credits_earned AS "creditsEarned", COALESCE(k.extracurricular, false) AS extracurricular, e.status, e.created_at AS "enrolledAt", e.completed_at AS "completedAt", e.last_accessed_at AS "lastAccessedAt",
     e.last_lesson_id AS "lastLessonId", (SELECT title FROM lessons WHERE id = e.last_lesson_id) AS "lastLessonTitle",
     (SELECT l.id FROM lessons l JOIN course_modules m ON m.id = l.module_id LEFT JOIN lesson_progress p ON p.lesson_id = l.id AND p.student_id = $1 WHERE l.course_id = c.id AND p.completed_at IS NULL ORDER BY m.position, m.created_at, l.position, l.created_at LIMIT 1) AS "nextLessonId",
     s.total AS "totalLessons", s.done AS "completedLessons", CASE WHEN s.total = 0 THEN 0 ELSE round(100.0 * s.done / s.total)::int END AS progress,
@@ -67,7 +67,7 @@ export async function overview(studentId: string) {
   ])
   const enrolled = courses.filter(course => course.status !== 'pending')
   return {
-    stats: { enrolled: enrolled.length, completed: enrolled.filter(course => course.status === 'completed').length, minutes: Math.round(enrolled.reduce((sum, course) => sum + course.seconds, 0) / 60), averageQuiz: average!.quiz, averageAssignment: average!.assignment },
+    stats: { enrolled: enrolled.length, completed: enrolled.filter(course => course.status === 'completed').length, creditsEarned: enrolled.reduce((sum, course) => sum + (course.status === 'completed' ? course.creditsEarned ?? 0 : 0), 0), creditsInProgress: enrolled.reduce((sum, course) => sum + (course.status === 'active' ? course.credits : 0), 0), minutes: Math.round(enrolled.reduce((sum, course) => sum + course.seconds, 0) / 60), averageQuiz: average!.quiz, averageAssignment: average!.assignment },
     courses,
     assignments: assignments.filter(item => item.state === 'pending' || item.state === 'overdue').slice(0, 5),
     quizzes: quizzes.filter(quiz => !quiz.passed && (quiz.maxAttempts === null || quiz.attempts < quiz.maxAttempts)).slice(0, 5),

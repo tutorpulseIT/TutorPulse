@@ -1,5 +1,6 @@
 import { one, rows, run, transaction } from './db'
 import { notify, notifyParents } from './services'
+import { certificateCode, evaluatePrograms } from './programs'
 
 export const achievements = [
   { code: 'first-lesson', title: 'First step', requirement: 'Complete your first lesson', metric: 'lessons', target: 1 },
@@ -46,7 +47,7 @@ export async function evaluateCompletion(studentId: string, courseId: string) {
   await transaction(async () => {
     const enrollment = await one<{ status: string }>("SELECT status FROM enrollments WHERE student_id = $1 AND course_id = $2 AND status = 'active' FOR UPDATE", [studentId, courseId])
     if (!enrollment) return
-    const state = await one<{ title: string; name: string; lessons: number; done: number; required: boolean; open_quizzes: number; open_assignments: number }>(`SELECT c.title, u.name, c.require_assessments AS required,
+    const state = await one<{ title: string; credits: number; activity: boolean; name: string; lessons: number; done: number; required: boolean; open_quizzes: number; open_assignments: number }>(`SELECT c.title, c.credits, COALESCE((SELECT extracurricular FROM categories WHERE id = c.category_id), false) AS activity, u.name, c.require_assessments AS required,
       (SELECT count(*)::int FROM lessons WHERE course_id = c.id) AS lessons,
       (SELECT count(*)::int FROM lessons l JOIN lesson_progress p ON p.lesson_id = l.id AND p.student_id = u.id AND p.completed_at IS NOT NULL WHERE l.course_id = c.id) AS done,
       (SELECT count(*)::int FROM quizzes q WHERE q.course_id = c.id AND q.status = 'published' AND NOT EXISTS (SELECT 1 FROM quiz_attempts a WHERE a.quiz_id = q.id AND a.student_id = u.id AND a.passed)) AS open_quizzes,
@@ -54,11 +55,11 @@ export async function evaluateCompletion(studentId: string, courseId: string) {
       FROM courses c, users u WHERE c.id = $2 AND u.id = $1`, [studentId, courseId])
     if (!state || state.lessons === 0 || state.done < state.lessons) return
     if (state.required && (state.open_quizzes > 0 || state.open_assignments > 0)) return
-    await run("UPDATE enrollments SET status = 'completed', completed_at = now() WHERE student_id = $1 AND course_id = $2", [studentId, courseId])
-    const code = `TP-${crypto.randomUUID().replaceAll('-', '').slice(0, 16).toUpperCase()}`
-    await run('INSERT INTO certificates (code, student_id, course_id, student_name, course_title, completed_at) VALUES ($1, $2, $3, $4, $5, now()) ON CONFLICT (student_id, course_id) DO NOTHING', [code, studentId, courseId, state.name, state.title])
+    await run("UPDATE enrollments SET status = 'completed', completed_at = now(), credits_earned = $3 WHERE student_id = $1 AND course_id = $2", [studentId, courseId, state.credits])
+    await run('INSERT INTO certificates (code, student_id, course_id, student_name, course_title, completed_at, kind, credits) VALUES ($1, $2, $3, $4, $5, now(), $6, $7) ON CONFLICT (student_id, course_id) DO NOTHING', [certificateCode(), studentId, courseId, state.name, state.title, state.activity ? 'activity' : 'course', state.credits])
     await notify([studentId], { type: 'course', title: 'Course completed', body: `You completed ${state.title}. Your certificate is ready.`, link: '/student/certificates' })
     await notifyParents(studentId, { type: 'course', title: 'Course completed', body: `${state.name} completed ${state.title}.`, link: `/parent/progress?child=${studentId}` })
   })
+  await evaluatePrograms(studentId)
   await awardAchievements(studentId)
 }

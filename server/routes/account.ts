@@ -1,19 +1,19 @@
 import { z } from 'zod'
 import { one, rows, run, transaction } from '../db'
 import { ApiError, field, notFound, paged, type Router } from '../http'
-import { checkPassword, clearRateLimit, endOtherSessions, endSession, hashPassword, hashToken, randomToken, rateLimit, startSession } from '../auth'
+import { checkPassword, clearRateLimit, dropSession, endOtherSessions, endSession, hashPassword, hashToken, randomToken, rateLimit, startSession } from '../auth'
 import { emailConfigured, sendEmail } from '../email'
 import { adminIds, assertOwnFile, getSettings, notify } from '../services'
 import { ensureReminders } from '../academic'
 import type { CurrentUser, Role } from '../../lib/types'
 
-const loadCurrentUser = (id: string) => one<CurrentUser>(`SELECT id, name, email, username, role, phone, avatar_file_id AS "avatarFileId", onboarding_step AS "onboardingStep",
+const loadCurrentUser = (id: string, openedByName: string | null = null) => one<CurrentUser>(`SELECT $2::text AS "openedByName", (SELECT class_group FROM student_profiles WHERE user_id = users.id) AS "classGroup", id, name, email, username, role, phone, avatar_file_id AS "avatarFileId", onboarding_step AS "onboardingStep",
   (onboarding_completed_at IS NOT NULL OR role = 'Admin') AS onboarded, notification_prefs AS "notificationPrefs",
   (SELECT count(*)::int FROM notifications WHERE user_id = users.id AND read_at IS NULL) AS "unreadNotifications",
   CASE role WHEN 'Student' THEN (SELECT count(*)::int FROM parent_child_links WHERE status = 'pending' AND requested_by = 'parent' AND student_email = lower(users.email))
     WHEN 'Parent' THEN (SELECT count(*)::int FROM parent_child_links WHERE status = 'pending' AND requested_by = 'student' AND parent_email = lower(users.email))
     WHEN 'Teacher' THEN (SELECT count(*)::int FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id JOIN courses c ON c.id = a.course_id WHERE c.teacher_id = users.id AND s.status = 'submitted')
-    ELSE (SELECT count(*)::int FROM courses WHERE status = 'pending') END AS waiting FROM users WHERE id = $1`, [id])
+    ELSE (SELECT count(*)::int FROM courses WHERE status = 'pending') END AS waiting FROM users WHERE id = $1`, [id, openedByName])
 
 export const notificationTypes: Record<Role, string[]> = {
   Student: ['assignment', 'quiz', 'grade', 'course', 'announcement', 'achievement', 'link'],
@@ -44,11 +44,11 @@ export function accountRoutes(router: Router) {
   })
 
   router.add('POST', 'auth/login', 'public', async context => {
-    const input = await context.body(z.object({ email: z.string({ error: 'Enter your email or username.' }).trim().toLowerCase().min(1, 'Enter your email or username.').max(255), password: z.string({ error: 'Enter your password.' }).min(1, 'Enter your password.').max(200), remember: z.boolean().default(false) }))
+    const input = await context.body(z.object({ email: field.email, password: z.string({ error: 'Enter your password.' }).min(1, 'Enter your password.').max(200), remember: z.boolean().default(false) }))
     await rateLimit(`login-ip:${context.ip}`, 60, 900)
     await rateLimit(`login:${input.email}`, 8, 900)
-    const user = await one<{ id: string; password_hash: string; is_active: boolean }>('SELECT id, password_hash, is_active FROM users WHERE lower(email) = $1 OR username = $1', [input.email])
-    if (!await checkPassword(input.password, user?.password_hash) || !user) throw new ApiError(401, 'Your email, username or password is incorrect.')
+    const user = await one<{ id: string; password_hash: string; is_active: boolean }>('SELECT id, password_hash, is_active FROM users WHERE lower(email) = $1', [input.email])
+    if (!await checkPassword(input.password, user?.password_hash) || !user) throw new ApiError(401, 'Your email or password is incorrect.')
     if (!user.is_active) throw new ApiError(403, 'This account has been deactivated. Contact support for help.')
     await clearRateLimit(`login:${input.email}`)
     await startSession(context, user.id, input.remember)
@@ -56,7 +56,21 @@ export function accountRoutes(router: Router) {
   })
 
   router.add('POST', 'auth/logout', 'public', async context => { await endSession(context); return { ok: true } })
-  router.add('GET', 'auth/me', 'public', async context => ({ user: context.optionalUser ? await loadCurrentUser(context.optionalUser.id) : null }))
+  router.add('GET', 'auth/me', 'public', async context => ({ user: context.optionalUser ? await loadCurrentUser(context.optionalUser.id, context.optionalUser.openedByName) : null }))
+
+  // Leaving a child's profile needs the parent's password, so a child cannot walk into the parent account.
+  router.add('POST', 'auth/return', 'any', async context => {
+    const { password } = await context.body(z.object({ password: z.string().min(1, 'Enter your password.').max(200) }))
+    const parentId = context.user.openedBy
+    if (!parentId) throw new ApiError(409, 'You are already using your own account.')
+    await rateLimit(`return:${parentId}`, 8, 900)
+    const parent = await one<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = $1', [parentId])
+    if (!await checkPassword(password, parent?.password_hash)) throw new ApiError(400, 'That password is incorrect.', { password: 'That password is incorrect.' })
+    await clearRateLimit(`return:${parentId}`)
+    await dropSession(context)
+    await startSession(context, parentId, false)
+    return { user: await loadCurrentUser(parentId) }
+  })
 
   router.add('POST', 'auth/forgot-password', 'public', async context => {
     const { email } = await context.body(z.object({ email: field.email }))
@@ -84,7 +98,7 @@ export function accountRoutes(router: Router) {
       const token = await one<{ user_id: string }>('UPDATE password_reset_tokens SET used_at = now() WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING user_id', [await hashToken(input.token)])
       if (!token) throw new ApiError(400, 'This reset link is invalid or has expired.')
       await run('UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1', [token.user_id, hash])
-      await run('DELETE FROM sessions WHERE user_id = $1', [token.user_id])
+      await run('DELETE FROM sessions WHERE user_id = $1 OR opened_by = $1', [token.user_id])
     })
     return { ok: true }
   })
@@ -105,7 +119,7 @@ export function accountRoutes(router: Router) {
     const profile = role === 'Student'
       ? await one(`SELECT education_level AS "educationLevel", interests, preferred_subjects AS "preferredSubjects", learning_goals AS "learningGoals", weekly_goal_minutes AS "weeklyGoalMinutes" FROM student_profiles WHERE user_id = $1`, [id])
       : role === 'Teacher' ? await one(`SELECT biography, subjects, expertise, experience_years AS "experienceYears", qualifications, accepts_messages AS "acceptsMessages" FROM teacher_profiles WHERE user_id = $1`, [id]) : null
-    return { user: await loadCurrentUser(id), profile, notificationTypes: notificationTypes[role] }
+    return { user: await loadCurrentUser(id, context.user.openedByName), profile, notificationTypes: notificationTypes[role] }
   })
 
   router.add('PUT', 'account/profile', 'any', async context => {
@@ -138,14 +152,14 @@ export function accountRoutes(router: Router) {
         [id, profile.biography || null, profile.subjects, profile.expertise || null, profile.experienceYears, profile.qualifications || null, profile.acceptsMessages])
       }
     })
-    return { user: await loadCurrentUser(id) }
+    return { user: await loadCurrentUser(id, context.user.openedByName) }
   })
 
   router.add('PUT', 'account/notifications', 'any', async context => {
     const { prefs } = await context.body(z.object({ prefs: z.record(z.string(), z.boolean()) }))
     const allowed = Object.fromEntries(Object.entries(prefs).filter(([key]) => notificationTypes[context.user.role].includes(key)))
     await run('UPDATE users SET notification_prefs = $2, updated_at = now() WHERE id = $1', [context.user.id, JSON.stringify(allowed)])
-    return { user: await loadCurrentUser(context.user.id) }
+    return { user: await loadCurrentUser(context.user.id, context.user.openedByName) }
   })
 
   router.add('GET', 'notifications', 'any', async context => {

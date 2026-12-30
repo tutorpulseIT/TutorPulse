@@ -1,8 +1,9 @@
 import { one, rows } from '../db'
 import { isUuid, like, notFound, paged, type Router } from '../http'
 import { getSettings } from '../services'
+import { studentGroups } from '../../lib/models'
 
-export const courseCardColumns = `c.id, c.title, c.description, c.difficulty, c.duration_minutes AS "durationMinutes", c.price_cents AS "priceCents", c.thumbnail_file_id AS "thumbnailFileId",
+export const courseCardColumns = `c.id, c.title, c.description, c.difficulty, c.duration_minutes AS "durationMinutes", c.price_cents AS "priceCents", c.thumbnail_file_id AS "thumbnailFileId", c.credits, c.student_group AS "studentGroup", COALESCE(k.extracurricular, false) AS extracurricular,
   c.category_id AS "categoryId", k.name AS category, t.name AS instructor,
   (SELECT count(*)::int FROM lessons l WHERE l.course_id = c.id) AS "lessonCount",
   (SELECT count(*)::int FROM enrollments e WHERE e.course_id = c.id AND e.status IN ('active', 'completed')) AS "enrollmentCount",
@@ -25,7 +26,7 @@ export function publicRoutes(router: Router) {
   })
 
   router.add('GET', 'categories', 'public', async () => ({
-    categories: await rows(`SELECT k.id, k.name, k.description, (SELECT count(*)::int FROM courses c WHERE c.category_id = k.id AND c.status = 'approved' AND c.visibility = 'public') AS "courseCount",
+    categories: await rows(`SELECT k.id, k.name, k.description, k.extracurricular, (SELECT count(*)::int FROM courses c WHERE c.category_id = k.id AND c.status = 'approved' AND c.visibility = 'public') AS "courseCount",
       COALESCE((SELECT json_agg(json_build_object('id', s.id, 'name', s.name) ORDER BY s.name) FROM subjects s WHERE s.category_id = k.id), '[]') AS subjects FROM categories k ORDER BY k.name`),
   }))
 
@@ -35,14 +36,17 @@ export function publicRoutes(router: Router) {
     const order = { newest: 'c.published_at DESC NULLS LAST', title: 'lower(c.title)', popular: '"enrollmentCount" DESC', rating: 'rating DESC NULLS LAST', 'price-low': 'c.price_cents', 'price-high': 'c.price_cents DESC' }[sort]
     const duration = context.choice('duration', ['short', 'medium', 'long'] as const)
     const price = context.choice('price', ['free', 'paid'] as const)
+    const kind = context.choice('kind', ['academic', 'activity'] as const)
+    const group = context.choice('group', studentGroups)
     const result = await rows<{ total: number }>(`SELECT ${courseCardColumns}, count(*) OVER ()::int AS total FROM courses c ${courseCardJoins}
       WHERE c.status = 'approved' AND c.visibility = 'public'
         AND ($1::text IS NULL OR c.title ILIKE $1 OR c.description ILIKE $1 OR t.name ILIKE $1 OR k.name ILIKE $1)
         AND ($2::uuid IS NULL OR c.category_id = $2) AND ($3::text IS NULL OR c.difficulty = $3)
         AND ($4::text IS NULL OR ($4 = 'short' AND c.duration_minutes < 180) OR ($4 = 'medium' AND c.duration_minutes BETWEEN 180 AND 600) OR ($4 = 'long' AND c.duration_minutes > 600))
         AND ($5::text IS NULL OR ($5 = 'free') = (c.price_cents = 0))
+        AND ($8::text IS NULL OR ($8 = 'activity') = COALESCE(k.extracurricular, false)) AND ($9::text IS NULL OR c.student_group IN ('All', $9))
       ORDER BY ${order}, c.id LIMIT $6 OFFSET $7`,
-    [like(context.text('q')), context.uuid('category'), context.choice('difficulty', ['Beginner', 'Intermediate', 'Advanced']), duration, price, page.size, page.offset])
+    [like(context.text('q')), context.uuid('category'), context.choice('difficulty', ['Beginner', 'Intermediate', 'Advanced']), duration, price, page.size, page.offset, kind, group])
     return { ...paged(result, page) }
   })
 
@@ -59,7 +63,7 @@ export function publicRoutes(router: Router) {
     const mayPreview = user?.role === 'Admin' || (user && course?.teacherId === user.id) || (enrollment && enrollment.status !== 'cancelled')
     if (!course || (course.status !== 'approved' && !mayPreview)) throw notFound('Course')
     const reviews = await rows(`SELECT r.rating, r.comment, r.created_at AS "createdAt", split_part(u.name, ' ', 1) AS author FROM course_reviews r JOIN users u ON u.id = r.student_id WHERE r.course_id = $1 ORDER BY r.created_at DESC LIMIT 20`, [course.id])
-    const children = user?.role === 'Parent' ? await rows(`SELECT u.id, u.name, (SELECT status FROM enrollments e WHERE e.student_id = u.id AND e.course_id = $2) AS status FROM parent_child_links l JOIN users u ON u.id = l.student_id WHERE l.parent_id = $1 AND l.status = 'approved' ORDER BY u.name`, [user.id, course.id]) : []
+    const children = user?.role === 'Parent' ? await rows(`SELECT u.id, u.name, (SELECT class_group FROM student_profiles WHERE user_id = u.id) AS "classGroup", (SELECT status FROM enrollments e WHERE e.student_id = u.id AND e.course_id = $2) AS status FROM parent_child_links l JOIN users u ON u.id = l.student_id WHERE l.parent_id = $1 AND l.status = 'approved' ORDER BY u.name`, [user.id, course.id]) : []
     const bookmarked = user?.role === 'Student' && Boolean(await one('SELECT 1 FROM bookmarks WHERE student_id = $1 AND course_id = $2', [user.id, course.id]))
     return { course: { ...course, teacherId: undefined }, modules: await curriculum(course.id), reviews, enrollment, bookmarked, children }
   })
@@ -70,7 +74,7 @@ export function publicRoutes(router: Router) {
   }))
 
   router.add('GET', 'certificates/:code', 'public', async context => {
-    const certificate = await one(`SELECT code, student_name AS "studentName", course_title AS "courseTitle", completed_at AS "completedAt", issued_at AS "issuedAt" FROM certificates WHERE code = $1`, [context.params.code.toUpperCase()])
+    const certificate = await one(`SELECT code, kind, program_level AS "programLevel", credits, student_name AS "studentName", course_title AS "courseTitle", completed_at AS "completedAt", issued_at AS "issuedAt" FROM certificates WHERE code = $1`, [context.params.code.toUpperCase()])
     if (!certificate) throw notFound('Certificate')
     return { certificate }
   })

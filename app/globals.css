@@ -157,5 +157,9 @@ p a:not(.btn), .alert a:not(.btn) { text-decoration: underline; }
 @media (max-width: 1000px) { .site-links { gap: 0; } .site-links a, .site-category-btn { padding: 8px; } }
 @media (max-width: 900px) { .site-categories { display: none; } .hero-art { display: none; } }
 
+.meta .credits { color: var(--secondary); font-weight: 600; } .big-number { font: 700 36px/1.1 var(--heading); }
 .request-card { border-color: #f3cf8e; background: linear-gradient(var(--warning-soft), var(--surface) 96px); }
 .nav-count { margin-left: auto; } .todo-mark { color: var(--warning-text); }
+
+.done-mark { color: var(--success); }
+.child-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; padding: 8px 16px; background: var(--warning-soft); color: var(--warning-text); border-bottom: 1px solid #fde3b0; font-size: 14px; }

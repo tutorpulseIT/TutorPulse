@@ -2,12 +2,13 @@
 
 import { SearchX } from 'lucide-react'
 import type { Page } from '../lib/types'
+import { studentGroups } from '../lib/models'
 import { plural, useApi, useQuery } from '../lib/client'
 import { Button, Empty, Load, Pagination, SearchField, SelectField, Skeleton } from './ui'
 import { CourseCard, type CourseSummary } from './course'
 
 export type Category = { id: string; name: string; description: string; courseCount: number; subjects: Array<{ id: string; name: string }> }
-const filterNames = ['q', 'category', 'difficulty', 'duration', 'price', 'sort']
+const filterNames = ['q', 'group', 'category', 'difficulty', 'duration', 'price', 'sort']
 
 export function Catalog({ base = '/courses' }: { base?: string }) {
   const query = useQuery()
@@ -20,6 +21,7 @@ export function Catalog({ base = '/courses' }: { base?: string }) {
   return <div className="stack">
     <div className="card card-tight filters">
       <SearchField label="Search courses" placeholder="Search by title, topic or instructor" value={query.get('q')} onChange={value => query.set({ q: value })} />
+      {select('group', 'Class', 'All classes', studentGroups.map(value => ({ value, label: value })))}
       {select('category', 'Category', 'All categories', (categories.data?.categories ?? []).map(item => ({ value: item.id, label: item.name })))}
       {select('difficulty', 'Difficulty', 'Any level', ['Beginner', 'Intermediate', 'Advanced'].map(value => ({ value, label: value })))}
       {select('duration', 'Duration', 'Any length', [{ value: 'short', label: 'Under 3 hours' }, { value: 'medium', label: '3 to 10 hours' }, { value: 'long', label: 'Over 10 hours' }])}

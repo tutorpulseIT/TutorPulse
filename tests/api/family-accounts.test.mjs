@@ -5,56 +5,52 @@ import { buildCourse, Client, closeDatabase, linkChild, makeAdmin, password, pub
 let admin, teacher
 before(async () => { [admin, teacher] = await Promise.all([makeAdmin(), register('Teacher', 'Tom Teacher')]) })
 after(closeDatabase)
-const username = () => `child.${Math.random().toString(36).slice(2, 10)}`
-const account = (name, extra = {}) => ({ name: 'Little Learner', username: name, password, confirmPassword: password, educationLevel: 'Primary school', guardian: true, ...extra })
+const profile = (name, extra = {}) => ({ name, classGroup: 'Class 2', guardian: true, ...extra })
 
-test('a parent creates an account for a child without email, enrolls them and resets the password', async () => {
-  const [parent, stranger, course, paid] = await Promise.all([register('Parent'), register('Parent'), publishCourse(teacher, admin), publishCourse(teacher, admin, { settings: { priceCents: 49900 } })])
-  const name = username()
-  await parent.post('parent/children/accounts', account(name, { guardian: false }), 400)
-  await parent.post('parent/children/accounts', account('has space'), 400)
-  await parent.post('parent/children/accounts', account('someone@example.test'), 400)
-  const { child } = await parent.post('parent/children/accounts', account(name.toUpperCase()))
-  assert.equal(child.username, name)
-  await stranger.post('parent/children/accounts', account(name), 409)
-  const [listed] = (await parent.get('parent/children')).children
-  assert.deepEqual([listed.id, listed.managed, listed.username], [child.id, true, name])
+test('a parent adds children without email, opens each profile and returns with their own password', async () => {
+  const [parent, stranger, course] = await Promise.all([register('Parent'), register('Parent'), publishCourse(teacher, admin, { settings: { studentGroup: 'Class 2' } })])
+  await parent.post('parent/children/profiles', profile('No Guardian', { guardian: false }), 400)
+  await parent.post('parent/children/profiles', profile('No Class', { classGroup: 'Class 13' }), 400)
+  const { child } = await parent.post('parent/children/profiles', profile('Little One'))
+  const { child: second } = await parent.post('parent/children/profiles', profile('Little Two', { classGroup: 'Nursery' }))
+  const listed = (await parent.get('parent/children')).children
+  assert.deepEqual(listed.map(item => [item.name, item.classGroup, item.managed]), [['Little One', 'Class 2', true], ['Little Two', 'Nursery', true]])
 
-  const kid = new Client()
-  const { user } = await kid.post('auth/login', { email: name, password })
-  assert.deepEqual([user.role, user.onboarded, user.email], ['Student', true, null])
-  await kid.get('student/dashboard')
+  await stranger.post(`parent/children/${child.id}/session`, {}, 404)
+  await stranger.put(`parent/children/${child.id}/class`, { classGroup: 'Class 3' }, 404)
+  await parent.put(`parent/children/${second.id}/class`, { classGroup: 'LKG' })
 
-  await stranger.post(`parent/children/${child.id}/enrollments`, { courseId: course.id }, 404)
-  assert.deepEqual((await parent.get(`courses/${course.id}`)).children.map(item => item.status), [null])
-  assert.equal((await parent.post(`parent/children/${child.id}/enrollments`, { courseId: course.id })).enrollment.status, 'active')
-  await parent.post(`parent/children/${child.id}/enrollments`, { courseId: course.id }, 409)
-  assert.equal((await parent.get(`courses/${course.id}`)).children[0].status, 'active')
-  await kid.get(`student/lessons/${course.lessons[0]}`)
-  assert.equal((await parent.post(`parent/children/${child.id}/enrollments`, { courseId: paid.id })).enrollment.status, 'pending')
-  await kid.get(`student/lessons/${paid.lessons[0]}`, 403)
-  assert.ok((await admin.get(`admin/enrollments?q=${name}`)).items.length === 2)
-  assert.ok((await teacher.get(`teacher/students?q=${name}`)).items.length === 1)
+  const device = Object.assign(new Client(), { cookie: parent.cookie })
+  await device.post(`parent/children/${child.id}/session`)
+  const { user } = await device.get('auth/me')
+  assert.deepEqual([user.id, user.classGroup, user.email, user.openedByName], [child.id, 'Class 2', null, parent.name])
+  await device.get('parent/children', 403)
+  // The parent's old session ended when the child's began.
+  await parent.get('parent/children', 401)
+  assert.ok((await device.get('student/class-courses')).courses.some(item => item.id === course.id))
+  await device.post('student/enrollments', { courseId: course.id })
+  for (const id of course.lessons) await device.put(`student/lessons/${id}/complete`, { completed: true })
+  const [certificate] = (await device.get('student/certificates')).certificates
+  assert.equal(certificate.studentName, 'Little One')
+  assert.ok((await teacher.get('teacher/students?q=Little%20One')).items.length)
 
-  // The account stays with the parent who looks after it.
-  const family = await kid.get('student/parents')
-  assert.equal(family.managed, true)
-  await kid.post(`student/parents/${family.links[0].id}`, { decision: 'remove' }, 403)
-  await kid.post('student/parents', { email: uniqueEmail('other') }, 403)
-  await parent.del(`parent/links/${listed.linkId}`, 409)
+  await device.post('auth/return', { password: 'Wrong12345' }, 400)
+  const back = await device.post('auth/return', { password })
+  assert.equal(back.user.role, 'Parent')
+  await device.post('auth/return', { password }, 409)
+  assert.equal((await device.get('parent/children')).children.length, 2)
 
-  await stranger.put(`parent/children/${child.id}/password`, { password: 'Another123', confirmPassword: 'Another123' }, 404)
-  await parent.put(`parent/children/${child.id}/password`, { password: 'Another123', confirmPassword: 'Another123' })
-  await kid.get('student/dashboard', 401)
-  await new Client().post('auth/login', { email: name, password }, 401)
-  await new Client().post('auth/login', { email: name, password: 'Another123' })
-  assert.equal((await admin.get(`admin/users/${child.id}`)).user.username, name)
+  // A profile opened by a parent closes when the parent's access ends.
+  await device.post(`parent/children/${child.id}/session`)
+  await sql('UPDATE users SET is_active = false WHERE id = $1', [parent.id])
+  await device.get('student/dashboard', 401)
+  await new Client().post('auth/login', { email: 'not-an-email', password }, 400)
 })
 
-test('a parent cannot set the password of a child who manages their own account', async () => {
+test('a parent cannot open the account of a child who signs in themselves', async () => {
   const [parent, student] = await Promise.all([register('Parent'), register('Student')])
   await linkChild(parent, student)
-  await parent.put(`parent/children/${student.id}/password`, { password: 'Another123', confirmPassword: 'Another123' }, 403)
+  await parent.post(`parent/children/${student.id}/session`, {}, 403)
   await student.get('student/dashboard')
 })
 
