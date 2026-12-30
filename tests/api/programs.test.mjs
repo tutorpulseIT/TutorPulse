@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { after, test } from 'node:test'
-import { Client, closeDatabase, makeAdmin, publishCourse, register } from '../helpers.mjs'
+import { Client, closeDatabase, linkChild, makeAdmin, publishCourse, register } from '../helpers.mjs'
 
 after(closeDatabase)
 const name = label => `${label} ${randomBytes(4).toString('hex')}`
@@ -100,4 +100,26 @@ test('students can join only what is for their own class, and cannot switch clas
   await admin.put(`admin/users/${student.id}/class`, { classGroup: 'Class 12' })
   await student.post(`student/programs/${id}/enrollment`)
   assert.equal((await student.get('student/courses')).courses.length, 3)
+})
+
+test('a teacher writes a report card; the student and parent see it only once published', async () => {
+  const [teacher, other, admin, student, parent] = await Promise.all([register('Teacher'), register('Teacher'), makeAdmin(), register('Student'), register('Parent')])
+  const course = await publishCourse(teacher, admin, { lessons: 2 })
+  await linkChild(parent, student)
+  await student.post('student/enrollments', { courseId: course.id })
+  await student.put(`student/lessons/${course.lessons[0]}/complete`, { completed: true })
+  const path = `teacher/students/${student.id}/report-cards`
+  const input = { courseId: course.id, term: 'Term 1', remarks: 'Good start.', improvements: 'Practise more.', ratings: { participation: 'Good' }, publish: false }
+  await teacher.put(path, input, 400)
+  await teacher.put(path, { ...input, examPercent: 101 }, 400)
+  await teacher.put(path, { ...input, examPercent: 82 })
+  await other.get(path, 404)
+  await other.put(path, { ...input, examPercent: 10 }, 404)
+  await student.put(path, { ...input, examPercent: 100 }, 403)
+  assert.equal((await student.get('student/report-cards')).cards.length, 0)
+  await teacher.put(path, { ...input, examPercent: 82, publish: true })
+  const [card] = (await student.get('student/report-cards')).cards
+  assert.deepEqual([card.grade, card.overallPercent, card.lessonsDone, card.lessonsTotal], ['A', 82, 1, 2])
+  assert.equal((await parent.get(`parent/children/${student.id}/report-cards`)).cards.length, 1)
+  assert.equal((await teacher.get(path)).cards.length, 1)
 })

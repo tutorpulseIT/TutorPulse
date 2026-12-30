@@ -66,3 +66,40 @@ const activityTypes = [
   ['Yoga and Sports', 'Sports & Yoga', 3, ['Stretching like animals|Balance games', 'Breathing|Team games', 'Surya namaskar|Athletics basics', 'Meditation|Fitness training', 'Stress management|Leadership in sport']],
 ]
 export const activities = allClasses.flatMap(group => activityTypes.map(([name, category, credits, topics]) => ({ group, name, category, credits, topics: topics[stage(group)].split('|') })))
+
+// What each course is about, shown on its card.
+export const about = {
+  'Early English': 'Rhymes, letters and first words through pictures and listening games.',
+  'Early Numbers': 'Counting, shapes and first sums using objects children can touch and see.',
+  'My World': 'My body, my family, animals and seasons: a first look at the world around us.',
+  'English': 'Reading, grammar and writing, built up through stories and everyday language.',
+  'English Core': 'Reading, note making, writing skills and literature for senior students.',
+  'Hindi': 'Vyakaran, reading and writing in Hindi with stories and poems.',
+  'Mathematics': 'Clear explanations and worked examples, with practice after every topic.',
+  'Environmental Studies': 'Our surroundings, health and nature, learnt by observing and asking questions.',
+  'Computer Basics': 'Getting comfortable with a computer: mouse, keyboard, files and safe use.',
+  'Science': 'Ideas in physics, chemistry and biology explained with everyday examples.',
+  'Social Science': 'History, geography and civics, connected to the world students live in.',
+  'Computer Science': 'How computers work, and how to solve problems with code.',
+  'Physics': 'Core physics concepts with derivations, numericals and applications.',
+  'Chemistry': 'Structure, bonding and reactions, with problem solving for senior classes.',
+  'Accountancy': 'Recording transactions and preparing accounts, step by step.',
+  'Business Studies': 'How businesses are organised, managed and marketed.',
+  'Economics': 'Statistics, markets and the national economy in plain language.',
+  'History': 'Societies, empires and movements, and how historians study them.',
+  'Political Science': 'The Constitution, political ideas and world politics.',
+  'Geography': 'Landforms, people and economies, with map work.',
+  'Programming Fundamentals': 'Write your first programs: variables, loops and small projects.',
+  'Web Design Basics': 'Build and style your own web pages with HTML and CSS.',
+  'Office Tools': 'Documents and spreadsheets for study and work.',
+  'Music': 'Rhythm, voice and melody, with something to perform at the end.',
+  'Dance': 'Posture, footwork and expression through folk and classical steps.',
+  'Art and Craft': 'Drawing, colour and hands-on craft projects.',
+  'Yoga and Sports': 'Stretching, breathing and team games for a healthy body and mind.',
+}
+export const lessonText = (topic, subject) => `In this lesson: ${topic}.\n\nStart by thinking about what you already know about this topic in ${subject}. Then work through it slowly and note down the new words and ideas.\n\nTry it yourself: explain ${topic.toLowerCase()} in your own words to someone at home, or make a short note or drawing about it.\n\nWhen you are ready, select "Mark complete".`
+export const quizzes = {
+  Mathematics: ['Which of these is a rational number?', '3/4', 'The square root of 2', 'Solve: x + 7 = 12', '5', '19'],
+  Science: ['What is the basic unit of life?', 'The cell', 'The atom', 'Force divided by area gives', 'Pressure', 'Speed'],
+  English: ['Choose the passive form of "Ravi wrote a letter".', 'A letter was written by Ravi.', 'Ravi was writing a letter.', 'A formal letter ends with', 'A polite closing and your name', 'A question'],
+}

@@ -5,7 +5,7 @@ import path from 'node:path'
 import pg from 'pg'
 import { connectionConfig, loadEnv, root } from './env.mjs'
 import { migrate } from './migrate.mjs'
-import { academic, activities, allClasses, diploma, preprimary, senior, streams } from './demo-data.mjs'
+import { about, academic, activities, allClasses, diploma, lessonText, preprimary, quizzes, senior, streams } from './demo-data.mjs'
 
 loadEnv()
 const database = 'tutorpulse_demo'
@@ -30,7 +30,7 @@ for (const deadline = Date.now() + 120_000; !await fetch(`${base}/api/backend/he
 // The sample data is created through the website itself, so it follows the same rules real data does.
 process.env.TEST_BASE_URL = base
 process.env.TEST_DATABASE_URL = connectionConfig(database).connectionString
-const { Client, closeDatabase, lessonBody, onboard, password, sql, studentProfile, teacherProfile } = await import('../tests/helpers.mjs')
+const { Client, assignmentBody, closeDatabase, quizBody, lessonBody, onboard, password, sql, studentProfile, teacherProfile } = await import('../tests/helpers.mjs')
 
 async function account(role, name, email) {
   const client = new Client()
@@ -39,7 +39,9 @@ async function account(role, name, email) {
   if (role === 'Admin') await sql("UPDATE users SET role = 'Admin' WHERE id = $1", [user.id])
   return client
 }
-const teacher = await account('Teacher', 'Tara Teacher', 'teacher@demo.test')
+const teacher = await account('Teacher', 'Meera Sharma', 'teacher@demo.test')
+const artsTeacher = await account('Teacher', 'Kabir Menon', 'arts@demo.test')
+await onboard(artsTeacher, teacherProfile)
 const admin = await account('Admin', 'Ada Admin', 'admin@demo.test')
 await onboard(teacher, teacherProfile)
 async function learner(name, email, classGroup) {
@@ -64,13 +66,14 @@ for (const name of ['Hindi', 'Social Science', 'Commerce']) await admin.post('ad
 const { categories } = await teacher.get('categories')
 
 async function course({ group, name, category, credits, topics }) {
-  const title = `${group}: ${name}`
-  const { course } = await teacher.post('teacher/courses', { title })
-  await teacher.put(`teacher/courses/${course.id}`, { title, description: `A short sample ${name} course for ${group}, for trying out enrollment, credits and certificates.`, categoryId: categories.find(item => item.name === category).id, difficulty: 'Beginner', durationMinutes: 60, objectives: topics, credits, studentGroup: group })
-  const { module } = await teacher.post(`teacher/courses/${course.id}/modules`, { title: 'Start here', description: '' })
+  const title = group === 'Diploma' ? name : `${group} ${name}`
+  const author = activities.some(item => item.group === group && item.name === name) ? artsTeacher : teacher
+  const { course } = await author.post('teacher/courses', { title })
+  await author.put(`teacher/courses/${course.id}`, { title, description: about[name], categoryId: categories.find(item => item.name === category).id, difficulty: 'Beginner', durationMinutes: 180, objectives: topics, credits, studentGroup: group })
+  const { module } = await author.post(`teacher/courses/${course.id}/modules`, { title: 'Unit 1', description: '' })
   const lessons = []
-  for (const topic of topics) lessons.push((await teacher.post(`teacher/modules/${module.id}/lessons`, lessonBody(topic, { body: `Sample lesson: ${topic}. Read it, then select "Mark complete".` }))).lesson.id)
-  await teacher.post(`teacher/courses/${course.id}/status`, { action: 'publish' })
+  for (const topic of [...topics, 'Revision and practice']) lessons.push((await author.post(`teacher/modules/${module.id}/lessons`, lessonBody(topic, { body: lessonText(topic, name) }))).lesson.id)
+  await author.post(`teacher/courses/${course.id}/status`, { action: 'publish' })
   await admin.post(`admin/courses/${course.id}/review`, { decision: 'approve', note: '' })
   return { id: course.id, group, name, lessons }
 }
@@ -101,6 +104,40 @@ await finish(find('Class 8', 'Science'))
 for (const name of ['Art and Craft', 'Music']) await student.post('student/enrollments', { courseId: find('Class 8', name).id })
 await finish(find('Class 8', 'Art and Craft'))
 await finish(find('Class 8', 'Music'), find('Class 8', 'Music').lessons.slice(0, 1))
+// Quizzes and an assignment for the sample student's main subjects, so the scorecards have real marks.
+const work = {}
+for (const [name, [first, right, wrong, second, right2, wrong2]] of Object.entries(quizzes)) {
+  const courseId = find('Class 8', name).id
+  const ask = (prompt, correct, other) => ({ prompt, explanation: '', marks: 5, options: [{ label: correct, isCorrect: true }, { label: other, isCorrect: false }] })
+  const { quiz } = await teacher.post('teacher/quizzes', quizBody(courseId, { title: `${name} unit quiz`, questions: [ask(first, right, wrong), ask(second, right2, wrong2)] }))
+  const { assignment } = await teacher.post('teacher/assignments', assignmentBody(courseId, { title: `${name} worksheet`, instructions: 'Answer in your own words.' }))
+  work[name] = { quiz, assignment }
+}
+const marks = { Mathematics: [2, 18], Science: [2, 16], English: [1, 12] }
+for (const [name, [right, score]] of Object.entries(marks)) {
+  const { quiz, assignment } = work[name]
+  const { attemptId } = await student.post(`student/quizzes/${quiz.id}/attempts`)
+  const { questions } = await student.get(`student/attempts/${attemptId}`)
+  // The correct option is looked up, because questions can be shown in any order.
+  const answers = []
+  for (const [index, item] of questions.entries()) {
+    const [{ id }] = await sql('SELECT id FROM quiz_options WHERE question_id = $1 AND is_correct = $2', [item.id, index < right])
+    answers.push({ questionId: item.id, optionIds: [id] })
+  }
+  await student.post(`student/attempts/${attemptId}/submit`, { answers })
+  await student.post(`student/assignments/${assignment.id}/submission`, { body: 'My answers to the worksheet.', fileId: null })
+  // Work waiting to be graded is listed first.
+  const [submission] = (await teacher.get('teacher/submissions')).items
+  await teacher.put(`teacher/submissions/${submission.id}/grade`, { action: 'grade', marks: score, feedback: 'Well attempted.', attempt: 1 })
+}
+const report = (child, courseId, extra) => teacher.put(`teacher/students/${child}/report-cards`, { courseId, term: 'Term 1', publish: true, ...extra })
+await report(student.id, find('Class 8', 'Mathematics').id, { examPercent: 86, ratings: { understanding: 'Excellent', participation: 'Good', homework: 'Excellent', discipline: 'Good' }, strengths: 'Solves equations accurately and shows each step.', improvements: 'Practise word problems on ratio and proportion.', remarks: 'A very good term. Keep practising regularly.' })
+await report(student.id, find('Class 8', 'English').id, { examPercent: 58, ratings: { understanding: 'Satisfactory', participation: 'Needs improvement', homework: 'Satisfactory', discipline: 'Good' }, strengths: 'Reads with good understanding.', improvements: 'Needs to improve grammar and speak up more in class.', remarks: 'Can do much better with twenty minutes of reading every day.' })
+
+// One of the parent's children, so the parent has a report card to open.
+const [{ id: aarav }] = await sql("SELECT id FROM users WHERE name = 'Aarav'")
+await parent.post(`parent/children/${aarav}/enrollments`, { courseId: find('Class 3', 'Mathematics').id })
+await report(aarav, find('Class 3', 'Mathematics').id, { examPercent: 74, ratings: { understanding: 'Good', participation: 'Excellent', homework: 'Satisfactory', discipline: 'Good' }, strengths: 'Enjoys sums and answers eagerly.', improvements: 'Revise multiplication tables.', remarks: 'A cheerful and curious learner.' })
 await closeDatabase()
 
 console.log(`
@@ -112,7 +149,8 @@ TutorPulse demo is ready:  ${base}/login
   Student  class12@demo.test   (Class 12, new)
   Student  newstudent@demo.test (asked for a class on first sign-in)
   Parent   parent@demo.test    (children in Nursery and Class 3)
-  Teacher  teacher@demo.test
+  Teacher  teacher@demo.test   (academic courses, report cards)
+  Teacher  arts@demo.test      (music, dance, art, sports)
   Admin    admin@demo.test
   Password for all of them: ${password}
 

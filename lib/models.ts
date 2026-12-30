@@ -32,3 +32,13 @@ export const eligibleFor = (group: string, classGroup: string | null | undefined
 export const notEligible = (kind: 'course' | 'program', group: string, classGroup: string | null | undefined, child?: string) => classGroup
   ? `${child ? `${child} is` : 'You are'} not eligible for this ${kind}. It is for ${group} students and ${child ?? 'you'} ${child ? 'is' : 'are'} in ${classGroup}.`
   : child ? `Choose a class for ${child} before enrolling them in this ${kind}.` : `Choose your class before enrolling in this ${kind}.`
+
+export const reportTerms = ['Term 1', 'Term 2', 'Final'] as const
+export const reportGrades = ['A+', 'A', 'B+', 'B', 'C', 'D', 'E'] as const
+export const reportRatings = ['Excellent', 'Good', 'Satisfactory', 'Needs improvement'] as const
+export const reportAreas = { understanding: 'Understanding of the subject', participation: 'Class participation', homework: 'Homework and assignments', discipline: 'Effort and discipline' } as const
+export const gradeFor = (percent: number) => percent >= 90 ? 'A+' : percent >= 80 ? 'A' : percent >= 70 ? 'B+' : percent >= 60 ? 'B' : percent >= 50 ? 'C' : percent >= 40 ? 'D' : 'E'
+export type ReportScores = { lessonsDone: number; lessonsTotal: number; quizPercent: number | null; assignmentPercent: number | null }
+// The overall score is the plain average of whichever of the three marks exist.
+export const overallScore = (...marks: Array<number | null>) => { const found = marks.filter(mark => mark !== null); return found.length ? Math.round(found.reduce((sum, mark) => sum + mark, 0) / found.length) : null }
+export type ReportCard = ReportScores & { id: string; studentId: string; studentName: string; classGroup: string | null; courseId: string; courseTitle: string; teacherName: string | null; term: (typeof reportTerms)[number]; examPercent: number | null; overallPercent: number | null; grade: (typeof reportGrades)[number]; ratings: Partial<Record<keyof typeof reportAreas, (typeof reportRatings)[number]>>; strengths: string; improvements: string; remarks: string; publishedAt: string | null; updatedAt: string }

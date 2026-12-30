@@ -7,6 +7,7 @@ import { achievementMetrics, awardAchievements, evaluateCompletion } from '../pr
 import { analytics, ensureReminders, overview, studentAchievements, studentAnnouncements, studentAssignments, studentCourses, studentQuizzes, studentResults } from '../academic'
 import { courseCardColumns, courseCardJoins, curriculum } from './public'
 import { joinProgram, studentPrograms } from '../programs'
+import { publishedReportCards } from '../report-cards'
 import { studentGroups } from '../../lib/models'
 
 const student = ['Student'] as const
@@ -95,10 +96,11 @@ export function studentRoutes(router: Router) {
     return { classGroup }
   })
   // Everything for the student's class, academic and extracurricular, with where the student stands in each.
-  add('GET', 'class-courses', async context => ({ courses: await rows(`SELECT ${courseCardColumns}, e.status, (SELECT code FROM certificates x WHERE x.course_id = c.id AND x.student_id = $1) AS "certificateCode"
+  add('GET', 'class-courses', async context => ({ courses: await rows(`SELECT ${courseCardColumns}, e.status, t.name AS instructor, COALESCE((SELECT round(100.0 * count(p.completed_at) / NULLIF(count(*), 0))::int FROM lessons l LEFT JOIN lesson_progress p ON p.lesson_id = l.id AND p.student_id = $1 WHERE l.course_id = c.id), 0) AS progress, (SELECT code FROM certificates x WHERE x.course_id = c.id AND x.student_id = $1) AS "certificateCode"
     FROM courses c ${courseCardJoins} JOIN student_profiles s ON s.user_id = $1 LEFT JOIN enrollments e ON e.course_id = c.id AND e.student_id = $1 AND e.status <> 'cancelled'
     WHERE c.student_group IN (s.class_group, 'All') AND c.status = 'approved' AND (c.visibility = 'public' OR e.id IS NOT NULL) AND (c.enrollment_open OR e.id IS NOT NULL)
     ORDER BY c.student_group = 'All', lower(c.title)`, [context.user.id]) }))
+  add('GET', 'report-cards', async context => ({ cards: await publishedReportCards(context.user.id) }))
   add('GET', 'programs', async context => ({ programs: await studentPrograms(context.user.id) }))
   add('POST', 'programs/:id/enrollment', async context => {
     if (!isUuid(context.params.id)) throw notFound('Program')

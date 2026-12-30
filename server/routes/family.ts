@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { one, rows, run, transaction } from '../db'
 import { ApiError, field, notFound, type Context, type Router } from '../http'
 import { assertLinkedChild, enroll, getSettings, notify } from '../services'
+import { publishedReportCards } from '../report-cards'
 import { dropSession, rateLimit, startSession } from '../auth'
 import { studentGroups } from '../../lib/models'
 import { analytics, courseModules, ensureReminders, overview, studentAnnouncements, studentAssignments, studentCourses, studentQuizzes, studentResults } from '../academic'
@@ -92,6 +93,7 @@ export function familyRoutes(router: Router) {
     return { ok: true }
   })
 
+  addChild('report-cards', async id => ({ cards: await publishedReportCards(id) }))
   addChild('overview', overview)
   addChild('progress', async id => { const [courses, modules, trends] = await Promise.all([studentCourses(id), courseModules(id), analytics(id)]); return { courses, modules, weeks: trends.weeks, lessons: trends.lessons } })
   addChild('assignments', async id => ({ assignments: await studentAssignments(id) }))

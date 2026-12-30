@@ -163,3 +163,5 @@ p a:not(.btn), .alert a:not(.btn) { text-decoration: underline; }
 
 .done-mark { color: var(--success); }
 .child-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; padding: 8px 16px; background: var(--warning-soft); color: var(--warning-text); border-bottom: 1px solid #fde3b0; font-size: 14px; }
+
+@media print { .no-print { display: none !important; } body.print-one * { visibility: hidden; } body.print-one .print-me, body.print-one .print-me * { visibility: visible; } body.print-one .print-me { position: absolute; left: 0; top: 0; width: 100%; border: 0; box-shadow: none; } }

@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { studentGroups } from '../../lib/models'
+import { reportInput, saveReportCard, teacherReportCards } from '../report-cards'
 import { one, rows, run, transaction } from '../db'
-import { ApiError, field, like, notFound, paged, type Context, type Router } from '../http'
+import { ApiError, field, like, notFound, paged, type Context, type Router, isUuid } from '../http'
 import { adminIds, assertOwnFile, courseStudentIds, getSettings, notify, notifyParents, ownedCourse, parentIds } from '../services'
 import { evaluateCompletion } from '../progress'
 import { studentAssignments, studentCourses, studentQuizzes, studentResults } from '../academic'
@@ -232,6 +233,14 @@ export function teacherRoutes(router: Router) {
       (SELECT round(avg(best))::int FROM (SELECT max(a.percent) AS best FROM quiz_attempts a JOIN quizzes q ON q.id = a.quiz_id WHERE q.course_id = c.id AND a.student_id = u.id AND a.submitted_at IS NOT NULL GROUP BY q.id) x) AS "quizAverage", count(*) OVER ()::int AS total
       FROM enrollments e JOIN courses c ON c.id = e.course_id JOIN users u ON u.id = e.student_id WHERE c.teacher_id = $1 AND e.status IN ('active', 'completed') AND ($2::text IS NULL OR u.name ILIKE $2 OR COALESCE(u.email, 'Child profile') ILIKE $2) AND ($3::uuid IS NULL OR c.id = $3) ORDER BY e.created_at DESC, e.id LIMIT $4 OFFSET $5`,
     [context.user.id, like(context.text('q')), context.uuid('course'), page.size, page.offset]), page)
+  })
+  add('GET', 'students/:id/report-cards', async context => {
+    if (!isUuid(context.params.id)) throw notFound('Student')
+    return teacherReportCards(context.user.id, context.params.id)
+  })
+  add('PUT', 'students/:id/report-cards', async context => {
+    if (!isUuid(context.params.id)) throw notFound('Student')
+    return saveReportCard(context.user, context.params.id, await context.body(reportInput))
   })
   add('GET', 'students/:id', async context => {
     const own = new Set((await rows<{ id: string }>("SELECT c.id FROM enrollments e JOIN courses c ON c.id = e.course_id WHERE c.teacher_id = $1 AND e.student_id = $2 AND e.status IN ('active', 'completed')", [context.user.id, context.params.id])).map(row => row.id))
