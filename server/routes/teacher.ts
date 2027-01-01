@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { studentGroups } from '../../lib/models'
+import { classLabel, studentGroups } from '../../lib/models'
 import { reportInput, saveReportCard, teacherReportCards } from '../report-cards'
 import { one, rows, run, transaction } from '../db'
 import { ApiError, field, like, notFound, paged, type Context, type Router, isUuid } from '../http'
@@ -135,12 +135,13 @@ export function teacherRoutes(router: Router) {
     return { stats, courses: courses.slice(0, 5), enrollments, deadlines, activity, trend }
   })
 
-  add('GET', 'courses', async context => ({ courses: await rows(`SELECT c.id, c.title, c.description, c.status, c.review_note AS "reviewNote", c.thumbnail_file_id AS "thumbnailFileId", k.name AS category, c.updated_at AS "updatedAt", c.price_cents AS "priceCents",
+  add('GET', 'courses', async context => ({ courses: await rows(`SELECT c.id, c.title, c.description, c.status, c.review_note AS "reviewNote", c.thumbnail_file_id AS "thumbnailFileId", k.name AS category, c.updated_at AS "updatedAt", c.price_cents AS "priceCents", c.student_group AS "studentGroup",
     (SELECT count(*)::int FROM enrollments e WHERE e.course_id = c.id AND e.status IN ('active', 'completed')) AS "enrollmentCount", (SELECT count(*)::int FROM lessons l WHERE l.course_id = c.id) AS "lessonCount"
     FROM courses c LEFT JOIN categories k ON k.id = c.category_id WHERE c.teacher_id = $1 ORDER BY c.updated_at DESC`, [context.user.id]) }))
   add('POST', 'courses', async context => {
-    const { title } = await context.body(z.object({ title: field.text('Course title', 150, 3) }))
-    return { course: await one("INSERT INTO courses (teacher_id, title, status) VALUES ($1, $2, 'draft') RETURNING id", [context.user.id, title]) }
+    const { title, studentGroup, categoryId } = await context.body(z.object({ title: field.text('Course title', 150, 3), studentGroup: z.enum(['All', ...studentGroups]).default('All'), categoryId: field.id.nullable().default(null) }))
+    if (categoryId && !await one('SELECT 1 FROM categories WHERE id = $1', [categoryId])) throw new ApiError(400, 'Choose a subject from the list.')
+    return { course: await one("INSERT INTO courses (teacher_id, title, student_group, category_id, status) VALUES ($1, $2, $3, $4, 'draft') RETURNING id", [context.user.id, title, studentGroup, categoryId]) }
   })
   add('GET', 'courses/:id', async context => { await ownedCourse(context.user, context.params.id); return { ...await builderCourse(context.params.id), moderation: (await getSettings()).moderation } })
   add('PUT', 'courses/:id', async context => {
@@ -228,11 +229,11 @@ export function teacherRoutes(router: Router) {
 
   add('GET', 'students', async context => {
     const page = context.page(15)
-    return paged(await rows<{ total: number }>(`SELECT u.id, u.name, COALESCE(u.email, 'Child profile') AS email, u.avatar_file_id AS "avatarFileId", c.id AS "courseId", c.title AS "courseTitle", e.created_at AS "enrolledAt", e.status, e.last_accessed_at AS "lastAccessedAt",
+    return paged(await rows<{ total: number }>(`SELECT u.id, u.name, COALESCE(u.email, 'Child profile') AS email, u.avatar_file_id AS "avatarFileId", c.id AS "courseId", c.title AS "courseTitle", c.student_group AS "studentGroup", e.created_at AS "enrolledAt", e.status, e.last_accessed_at AS "lastAccessedAt",
       COALESCE((SELECT round(100.0 * count(p.completed_at) / NULLIF(count(*), 0))::int FROM lessons l LEFT JOIN lesson_progress p ON p.lesson_id = l.id AND p.student_id = u.id WHERE l.course_id = c.id), 0) AS progress,
       (SELECT round(avg(best))::int FROM (SELECT max(a.percent) AS best FROM quiz_attempts a JOIN quizzes q ON q.id = a.quiz_id WHERE q.course_id = c.id AND a.student_id = u.id AND a.submitted_at IS NOT NULL GROUP BY q.id) x) AS "quizAverage", count(*) OVER ()::int AS total
-      FROM enrollments e JOIN courses c ON c.id = e.course_id JOIN users u ON u.id = e.student_id WHERE c.teacher_id = $1 AND e.status IN ('active', 'completed') AND ($2::text IS NULL OR u.name ILIKE $2 OR COALESCE(u.email, 'Child profile') ILIKE $2) AND ($3::uuid IS NULL OR c.id = $3) ORDER BY e.created_at DESC, e.id LIMIT $4 OFFSET $5`,
-    [context.user.id, like(context.text('q')), context.uuid('course'), page.size, page.offset]), page)
+      FROM enrollments e JOIN courses c ON c.id = e.course_id JOIN users u ON u.id = e.student_id WHERE c.teacher_id = $1 AND e.status IN ('active', 'completed') AND ($2::text IS NULL OR u.name ILIKE $2 OR COALESCE(u.email, 'Child profile') ILIKE $2) AND ($3::uuid IS NULL OR c.id = $3) AND ($6::text IS NULL OR c.student_group = $6) ORDER BY e.created_at DESC, e.id LIMIT $4 OFFSET $5`,
+    [context.user.id, like(context.text('q')), context.uuid('course'), page.size, page.offset, context.choice('class', ['All', ...studentGroups])]), page)
   })
   add('GET', 'students/:id/report-cards', async context => {
     if (!isUuid(context.params.id)) throw notFound('Student')
@@ -291,10 +292,10 @@ export function teacherRoutes(router: Router) {
   add('GET', 'submissions', async context => {
     const page = context.page(15)
     const state = context.choice('state', ['pending', 'late', 'graded', 'returned'] as const)
-    return paged(await rows<{ total: number }>(`SELECT s.id, s.status, s.is_late AS "isLate", s.submitted_at AS "submittedAt", s.marks::float AS marks, s.attempt, a.id AS "assignmentId", a.title, a.total_marks AS "totalMarks", c.title AS "courseTitle", u.name AS "studentName", count(*) OVER ()::int AS total
+    return paged(await rows<{ total: number }>(`SELECT s.id, s.status, s.is_late AS "isLate", s.submitted_at AS "submittedAt", s.marks::float AS marks, s.attempt, a.id AS "assignmentId", a.title, a.total_marks AS "totalMarks", c.title AS "courseTitle", c.student_group AS "studentGroup", u.name AS "studentName", count(*) OVER ()::int AS total
       FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id JOIN courses c ON c.id = a.course_id JOIN users u ON u.id = s.student_id
-      WHERE c.teacher_id = $1 AND ($2::text IS NULL OR ($2 = 'pending' AND s.status = 'submitted') OR ($2 = 'late' AND s.is_late) OR s.status = $2) AND ($3::uuid IS NULL OR a.id = $3) AND ($4::text IS NULL OR u.name ILIKE $4 OR a.title ILIKE $4)
-      ORDER BY (s.status = 'submitted') DESC, s.submitted_at DESC, s.id LIMIT $5 OFFSET $6`, [context.user.id, state, context.uuid('assignment'), like(context.text('q')), page.size, page.offset]), page)
+      WHERE c.teacher_id = $1 AND ($2::text IS NULL OR ($2 = 'pending' AND s.status = 'submitted') OR ($2 = 'late' AND s.is_late) OR s.status = $2) AND ($3::uuid IS NULL OR a.id = $3) AND ($4::text IS NULL OR u.name ILIKE $4 OR a.title ILIKE $4) AND ($7::text IS NULL OR c.student_group = $7)
+      ORDER BY (s.status = 'submitted') DESC, s.submitted_at DESC, s.id LIMIT $5 OFFSET $6`, [context.user.id, state, context.uuid('assignment'), like(context.text('q')), page.size, page.offset, context.choice('class', ['All', ...studentGroups])]), page)
   })
   add('GET', 'submissions/:id', async context => {
     const submission = await one(`SELECT s.id, s.status, s.is_late AS "isLate", s.submitted_at AS "submittedAt", s.graded_at AS "gradedAt", s.marks::float AS marks, s.feedback, s.body, s.attempt, f.id AS "fileId", f.name AS "fileName", a.title, a.instructions, a.total_marks AS "totalMarks", a.due_at AS "dueAt", c.title AS "courseTitle", u.id AS "studentId", u.name AS "studentName", u.email AS "studentEmail"
@@ -411,10 +412,11 @@ export function teacherRoutes(router: Router) {
   })
 }
 
-const coursePerformance = (teacherId: string) => rows(`SELECT c.id, c.title, c.status, c.updated_at AS "updatedAt", count(e.id)::int AS enrollments, round(100.0 * count(*) FILTER (WHERE e.status = 'completed') / NULLIF(count(e.id), 0))::int AS "completionRate",
+// Titles carry the class, so two classes with the same course name stay apart in tables and charts.
+const coursePerformance = async (teacherId: string) => (await rows<{ title: string; studentGroup: string }>(`SELECT c.id, c.title, c.student_group AS "studentGroup", c.status, c.updated_at AS "updatedAt", count(e.id)::int AS enrollments, round(100.0 * count(*) FILTER (WHERE e.status = 'completed') / NULLIF(count(e.id), 0))::int AS "completionRate",
   (SELECT round(avg(a.percent))::int FROM quiz_attempts a JOIN quizzes q ON q.id = a.quiz_id WHERE q.course_id = c.id AND a.submitted_at IS NOT NULL) AS "quizAverage",
   (SELECT round(avg(100 * s.marks / a.total_marks))::int FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id WHERE a.course_id = c.id AND s.status = 'graded') AS "assignmentAverage"
-  FROM courses c LEFT JOIN enrollments e ON e.course_id = c.id AND e.status IN ('active', 'completed') WHERE c.teacher_id = $1 AND c.status <> 'archived' GROUP BY c.id ORDER BY enrollments DESC, c.updated_at DESC`, [teacherId])
+  FROM courses c LEFT JOIN enrollments e ON e.course_id = c.id AND e.status IN ('active', 'completed') WHERE c.teacher_id = $1 AND c.status <> 'archived' GROUP BY c.id ORDER BY enrollments DESC, c.updated_at DESC`, [teacherId])).map(course => ({ ...course, title: classLabel(course.title, course.studentGroup) }))
 const enrollmentTrend = (teacherId: string) => rows(`SELECT to_char(w, 'YYYY-MM-DD') AS week, count(e.id)::int AS count FROM generate_series(date_trunc('week', now()) - interval '7 weeks', date_trunc('week', now()), '7 days') w
   LEFT JOIN (enrollments e JOIN courses c ON c.id = e.course_id AND c.teacher_id = $1) ON e.created_at >= w AND e.created_at < w + interval '7 days' AND e.status IN ('active', 'completed') GROUP BY w ORDER BY w`, [teacherId])
 const studentActivity = (teacherId: string) => rows(`SELECT to_char(d, 'YYYY-MM-DD') AS day, count(DISTINCT a.student_id)::int AS students, COALESCE(round(sum(a.seconds) / 60.0), 0)::int AS minutes FROM generate_series(current_date - 13, current_date, '1 day') d

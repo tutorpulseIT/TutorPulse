@@ -14,7 +14,7 @@ export type Analytics = {
   byCourse: Array<{ id: string; title: string; progress: number; minutes: number; average: number | null }>; scores: Result[]
 }
 export type Announcement = { id: string; title: string; body: string; createdAt: string; updatedAt?: string; courseId?: string; courseTitle: string | null; author?: string | null; audience?: string }
-export type TeacherCourse = { id: string; title: string; description: string; status: string; reviewNote: string | null; thumbnailFileId: string | null; category: string | null; updatedAt: string; priceCents: number; enrollmentCount: number; lessonCount: number }
+export type TeacherCourse = { studentGroup: string; id: string; title: string; description: string; status: string; reviewNote: string | null; thumbnailFileId: string | null; category: string | null; updatedAt: string; priceCents: number; enrollmentCount: number; lessonCount: number }
 export type CoursePerformance = { id: string; title: string; status: string; updatedAt: string; enrollments: number; completionRate: number | null; quizAverage: number | null; assignmentAverage: number | null }
 export type BuilderResource = { title: string; url: string | null; fileId: string | null; fileName: string | null }
 export type BuilderLesson = { id: string; moduleId: string; title: string; description: string; contentType: string; body: string; url: string | null; fileId: string | null; fileName: string | null; durationMinutes: number | null; resources: BuilderResource[] }
@@ -42,3 +42,8 @@ export type ReportScores = { lessonsDone: number; lessonsTotal: number; quizPerc
 // The overall score is the plain average of whichever of the three marks exist.
 export const overallScore = (...marks: Array<number | null>) => { const found = marks.filter(mark => mark !== null); return found.length ? Math.round(found.reduce((sum, mark) => sum + mark, 0) / found.length) : null }
 export type ReportCard = ReportScores & { id: string; studentId: string; studentName: string; classGroup: string | null; courseId: string; courseTitle: string; teacherName: string | null; term: (typeof reportTerms)[number]; examPercent: number | null; overallPercent: number | null; grade: (typeof reportGrades)[number]; ratings: Partial<Record<keyof typeof reportAreas, (typeof reportRatings)[number]>>; strengths: string; improvements: string; remarks: string; publishedAt: string | null; updatedAt: string }
+
+// How a teacher sees a course: its title, with the class added when the title does not already begin with it.
+export const classLabel = (title: string, group: string) => group === 'All' || title.startsWith(`${group} `) || title.startsWith(`${group}:`) ? title : `${title} (${group})`
+export const classOrder = (group: string) => group === 'All' ? studentGroups.length : (studentGroups as readonly string[]).indexOf(group)
+export const className = (group: string) => group === 'All' ? 'All classes' : group
