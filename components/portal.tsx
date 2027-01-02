@@ -15,7 +15,7 @@ import { useSession } from './session'
 import { ChildBanner } from './child-banner'
 
 // A main menu item. "badge" names what the waiting count on it stands for. Related pages are listed as tabs, and "also" lists detail pages that belong to it.
-export type NavItem = { href: string; label: string; icon: ComponentType<{ size?: number }>; tabs?: Array<{ href: string; label: string }>; also?: string[]; badge?: string }
+export type NavItem = { href: string; label: string; icon: ComponentType<{ size?: number }>; tabs?: Array<{ href: string; label: string }>; also?: string[]; badge?: string; badgeCount?: 'certificatesWaiting' }
 
 const gradePage = '/student/grade'
 const extraTitles: Record<string, string> = { notifications: 'Notifications', profile: 'Profile', settings: 'Settings', account: 'My account' }
@@ -53,7 +53,7 @@ export function Portal({ role, nav, children }: { role: Role; nav: NavItem[]; ch
   const tabs = active?.tabs?.some(tab => tab.href === pathname) ? active.tabs : null
   return <div className="portal"><a href="#content" className="skip-link">Skip to content</a>
     <div className={`sidebar ${open ? 'open' : ''}`}><div className="sidebar-brand"><Brand href={roleHome[role]} /><button type="button" className="icon-btn menu-button" aria-label="Close menu" onClick={() => setOpen(false)}><X size={20} /></button></div>
-      <nav aria-label={`${role} menu`}>{nav.map(item => <Link key={item.href} href={item.href} className="nav-link" aria-current={item === active ? 'page' : undefined} onClick={() => setOpen(false)}><item.icon size={18} aria-hidden />{item.label}{item.badge && user.waiting > 0 && <span className="count nav-count">{user.waiting > 99 ? '99+' : user.waiting}<span className="sr-only"> waiting: {item.badge}</span></span>}</Link>)}</nav></div>
+      <nav aria-label={`${role} menu`}>{nav.map(item => <Link key={item.href} href={item.href} className="nav-link" aria-current={item === active ? 'page' : undefined} onClick={() => setOpen(false)}><item.icon size={18} aria-hidden />{item.label}{item.badge && user[item.badgeCount ?? 'waiting'] > 0 && <span className="count nav-count">{user[item.badgeCount ?? 'waiting'] > 99 ? '99+' : user[item.badgeCount ?? 'waiting']}<span className="sr-only"> waiting: {item.badge}</span></span>}</Link>)}</nav></div>
     {open && <button type="button" className="scrim" aria-label="Close menu" onClick={() => setOpen(false)} />}
     <div><header className="topbar"><button type="button" className="icon-btn menu-button" aria-label="Open menu" aria-expanded={open} onClick={() => setOpen(true)}><MenuIcon size={22} /></button><span className="grow strong truncate">{active?.label ?? extraTitles[pathname.split('/')[2]]}</span>
       {(role === 'Student' || role === 'Parent') && pathname !== `${base}/explore` && <Form action={`${base}/explore`} className="search topbar-search" role="search"><Search size={18} aria-hidden /><input className="input" type="search" name="q" aria-label="Search courses" placeholder="Search courses" /></Form>}

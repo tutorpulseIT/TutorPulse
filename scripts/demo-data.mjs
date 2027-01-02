@@ -103,3 +103,14 @@ export const quizzes = {
   Science: ['What is the basic unit of life?', 'The cell', 'The atom', 'Force divided by area gives', 'Pressure', 'Speed'],
   English: ['Choose the passive form of "Ravi wrote a letter".', 'A letter was written by Ravi.', 'Ravi was writing a letter.', 'A formal letter ends with', 'A polite closing and your name', 'A question'],
 }
+
+// One subject taught at three levels, each with its own lessons and certificate. Practice is only ever on lab machines set up for it.
+const hacking = {
+  Beginner: ['Staying safe online', ['What ethical hacking is|Permission and the law', 'Passwords and accounts|Spotting phishing']],
+  Intermediate: ['Finding weaknesses in a practice lab', ['How networks talk|Setting up a practice lab', 'Scanning your own lab|Reading the results']],
+  Advanced: ['Testing and reporting like a professional', ['Common web weaknesses|Fixing what you find', 'Planning an authorised test|Writing the report']],
+}
+export const levelled = [...classes(8)(12), 'Diploma'].flatMap(group => Object.entries(hacking).map(([level, [summary, [first, second]]], index) => ({
+  group, level, name: `Ethical Hacking: ${level}`, category: 'Computer Science', credits: (index + 1) * 5, topics: [...first.split('|'), ...second.split('|')],
+  description: `${level} level. ${summary}, using only systems you are allowed to test.`,
+})))

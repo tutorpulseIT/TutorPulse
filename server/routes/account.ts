@@ -13,7 +13,8 @@ const loadCurrentUser = (id: string, openedByName: string | null = null) => one<
   CASE role WHEN 'Student' THEN (SELECT count(*)::int FROM parent_child_links WHERE status = 'pending' AND requested_by = 'parent' AND student_email = lower(users.email))
     WHEN 'Parent' THEN (SELECT count(*)::int FROM parent_child_links WHERE status = 'pending' AND requested_by = 'student' AND parent_email = lower(users.email))
     WHEN 'Teacher' THEN (SELECT count(*)::int FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id JOIN courses c ON c.id = a.course_id WHERE c.teacher_id = users.id AND s.status = 'submitted')
-    ELSE (SELECT count(*)::int FROM courses WHERE status = 'pending') END AS waiting FROM users WHERE id = $1`, [id, openedByName])
+    ELSE (SELECT count(*)::int FROM courses WHERE status = 'pending') END AS waiting,
+  CASE WHEN role = 'Admin' THEN (SELECT count(*)::int FROM certificates WHERE status = 'pending') ELSE 0 END AS "certificatesWaiting" FROM users WHERE id = $1`, [id, openedByName])
 
 export const notificationTypes: Record<Role, string[]> = {
   Student: ['assignment', 'quiz', 'grade', 'course', 'announcement', 'achievement', 'link'],

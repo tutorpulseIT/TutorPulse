@@ -1,13 +1,13 @@
 import { eligibleFor, notEligible } from '../lib/models'
 import { one, rows, run, transaction } from './db'
 import { ApiError, notFound, type SessionUser } from './http'
-import { enroll, notify, notifyParents } from './services'
+import { adminIds, enroll, notify, notifyParents } from './services'
 
 export const certificateCode = () => `TP-${crypto.randomUUID().replaceAll('-', '').slice(0, 16).toUpperCase()}`
 
 // Every program with its courses, as one student sees it. Unpublished programs stay visible to students who already joined.
 export const studentPrograms = (studentId: string) => rows(`SELECT p.id, p.title, p.description, p.level, p.student_group AS "studentGroup", m.enrolled_at AS "enrolledAt", m.completed_at AS "completedAt",
-    (SELECT code FROM certificates x WHERE x.program_id = p.id AND x.student_id = $1) AS "certificateCode",
+    (SELECT code FROM certificates x WHERE x.program_id = p.id AND x.student_id = $1 AND x.status = 'approved') AS "certificateCode",
     sum(c.credits)::int AS "totalCredits", COALESCE(sum(e.credits_earned) FILTER (WHERE e.status = 'completed'), 0)::int AS "earnedCredits",
     json_agg(json_build_object('id', c.id, 'title', c.title, 'credits', c.credits, 'priceCents', c.price_cents, 'status', e.status,
       'available', c.status = 'approved' AND c.enrollment_open) ORDER BY pc.position) AS courses
@@ -30,7 +30,8 @@ export async function evaluatePrograms(studentId: string) {
     for (const program of finished) {
       await run(`INSERT INTO certificates (code, student_id, program_id, kind, program_level, credits, student_name, course_title, completed_at)
         VALUES ($1, $2, $3, 'program', $4, $5, $6, $7, now()) ON CONFLICT (student_id, program_id) DO NOTHING`, [certificateCode(), studentId, program.id, program.level, program.credits, program.name, program.title])
-      await notify([studentId], { type: 'course', title: 'Program completed', body: `You completed ${program.title}. Your certificate is ready.`, link: '/student/certificates' })
+      await notify([studentId], { type: 'course', title: 'Program completed', body: `You completed ${program.title}. Your certificate is waiting for approval.`, link: '/student/certificates' })
+      await notify(await adminIds(), { type: 'course', title: 'Certificate to approve', body: `${program.name} completed ${program.title}.`, link: '/admin/certificates' })
       await notifyParents(studentId, { type: 'course', title: 'Program completed', body: `${program.name} completed ${program.title}.`, link: `/parent/progress?child=${studentId}` })
     }
   })

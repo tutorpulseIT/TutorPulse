@@ -8,7 +8,7 @@ import { CourseDecision } from '../../../components/admin-courses'
 import { Attention } from '../../../components/dashboard'
 import { Badge, Bars, Card, Empty, Load, PageHead, Stat, Status } from '../../../components/ui'
 
-type Data = { stats: { users: number; students: number; teachers: number; parents: number; active: number; courses: number; published: number; pending: number; enrollments: number; pendingEnrollments: number; openSupport: number; completionRate: number | null }; users: Series; enrollments: Series; recentUsers: Array<{ id: string; name: string; role: string; createdAt: string }>; recentCourses: Array<{ id: string; title: string; status: string; createdAt: string; instructor: string | null }>; activity: AuditEntry[]; reviews: Array<{ id: string; title: string; submittedAt: string | null; instructor: string | null; category: string | null; lessonCount: number }>; period: Period }
+type Data = { stats: { users: number; students: number; teachers: number; parents: number; active: number; courses: number; published: number; pending: number; enrollments: number; pendingEnrollments: number; openSupport: number; completionRate: number | null }; users: Series; enrollments: Series; recentUsers: Array<{ id: string; name: string; role: string; createdAt: string }>; recentCourses: Array<{ id: string; title: string; status: string; createdAt: string; instructor: string | null }>; activity: AuditEntry[]; reviews: Array<{ id: string; title: string; submittedAt: string | null; credits: number; instructor: string | null; category: string | null; lessonCount: number }>; period: Period }
 export default function AdminDashboard() {
   const query = useQuery()
   const dashboard = useApi<Data>(`admin/dashboard?${rangeQuery(query)}`)

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { classLabel, studentGroups } from '../../lib/models'
+import { cancelSession, liveInput, scheduleSession, teacherSessions } from '../live'
 import { reportInput, saveReportCard, teacherReportCards } from '../report-cards'
 import { one, rows, run, transaction } from '../db'
 import { ApiError, field, like, notFound, paged, type Context, type Router, isUuid } from '../http'
@@ -12,7 +13,7 @@ const courseInput = z.object({
   difficulty: z.enum(['Beginner', 'Intermediate', 'Advanced']).nullable().default(null), durationMinutes: z.number().int().min(1, 'Enter a duration above zero.').max(100_000).nullable().default(null),
   thumbnailFileId: field.id.nullable().default(null), priceCents: z.number().int().min(0, 'Enter a price of zero or more.').max(100_000_000).default(0),
   objectives: z.array(field.text('Objective', 300)).max(20, 'Use 20 objectives or fewer.').default([]), prerequisites: field.optionalText('Prerequisites', 2000),
-  credits: z.number({ error: 'Enter the credits.' }).int('Use whole credits.').min(1, 'Use at least 1 credit.').max(60, 'Use 60 credits or fewer.').default(5), studentGroup: z.enum(['All', ...studentGroups]).default('All'),
+  studentGroup: z.enum(['All', ...studentGroups]).default('All'),
   visibility: z.enum(['public', 'unlisted']).default('public'), enrollmentOpen: z.boolean().default(true), sequentialLessons: z.boolean().default(false), requireAssessments: z.boolean().default(false),
 })
 const moduleInput = z.object({ title: field.text('Module title', 150), description: field.optionalText('Description', 2000) })
@@ -139,9 +140,9 @@ export function teacherRoutes(router: Router) {
     (SELECT count(*)::int FROM enrollments e WHERE e.course_id = c.id AND e.status IN ('active', 'completed')) AS "enrollmentCount", (SELECT count(*)::int FROM lessons l WHERE l.course_id = c.id) AS "lessonCount"
     FROM courses c LEFT JOIN categories k ON k.id = c.category_id WHERE c.teacher_id = $1 ORDER BY c.updated_at DESC`, [context.user.id]) }))
   add('POST', 'courses', async context => {
-    const { title, studentGroup, categoryId } = await context.body(z.object({ title: field.text('Course title', 150, 3), studentGroup: z.enum(['All', ...studentGroups]).default('All'), categoryId: field.id.nullable().default(null) }))
+    const { title, studentGroup, categoryId, difficulty } = await context.body(z.object({ title: field.text('Course title', 150, 3), studentGroup: z.enum(['All', ...studentGroups]).default('All'), categoryId: field.id.nullable().default(null), difficulty: z.enum(['Beginner', 'Intermediate', 'Advanced']).nullable().default(null) }))
     if (categoryId && !await one('SELECT 1 FROM categories WHERE id = $1', [categoryId])) throw new ApiError(400, 'Choose a subject from the list.')
-    return { course: await one("INSERT INTO courses (teacher_id, title, student_group, category_id, status) VALUES ($1, $2, $3, $4, 'draft') RETURNING id", [context.user.id, title, studentGroup, categoryId]) }
+    return { course: await one("INSERT INTO courses (teacher_id, title, student_group, category_id, difficulty, status) VALUES ($1, $2, $3, $4, $5, 'draft') RETURNING id", [context.user.id, title, studentGroup, categoryId, difficulty]) }
   })
   add('GET', 'courses/:id', async context => { await ownedCourse(context.user, context.params.id); return { ...await builderCourse(context.params.id), moderation: (await getSettings()).moderation } })
   add('PUT', 'courses/:id', async context => {
@@ -149,8 +150,8 @@ export function teacherRoutes(router: Router) {
     const input = await context.body(courseInput)
     await assertOwnFile(context.user, input.thumbnailFileId, 'thumbnail')
     if (input.subjectId && !await one('SELECT 1 FROM subjects WHERE id = $1 AND category_id = $2', [input.subjectId, input.categoryId])) throw new ApiError(400, 'Choose a subject from the selected category.')
-    await run(`UPDATE courses SET title = $2, description = $3, category_id = $4, subject_id = $5, difficulty = $6, duration_minutes = $7, thumbnail_file_id = $8, price_cents = $9, objectives = $10, prerequisites = $11, visibility = $12, enrollment_open = $13, sequential_lessons = $14, require_assessments = $15, credits = $16, student_group = $17, updated_at = now() WHERE id = $1`,
-      [context.params.id, input.title, input.description, input.categoryId, input.subjectId, input.difficulty, input.durationMinutes, input.thumbnailFileId, input.priceCents, input.objectives, input.prerequisites, input.visibility, input.enrollmentOpen, input.sequentialLessons, input.requireAssessments, input.credits, input.studentGroup])
+    await run(`UPDATE courses SET title = $2, description = $3, category_id = $4, subject_id = $5, difficulty = $6, duration_minutes = $7, thumbnail_file_id = $8, price_cents = $9, objectives = $10, prerequisites = $11, visibility = $12, enrollment_open = $13, sequential_lessons = $14, require_assessments = $15, student_group = $16, updated_at = now() WHERE id = $1`,
+      [context.params.id, input.title, input.description, input.categoryId, input.subjectId, input.difficulty, input.durationMinutes, input.thumbnailFileId, input.priceCents, input.objectives, input.prerequisites, input.visibility, input.enrollmentOpen, input.sequentialLessons, input.requireAssessments, input.studentGroup])
     return { ok: true }
   })
   add('POST', 'courses/:id/status', async context => {
@@ -226,6 +227,10 @@ export function teacherRoutes(router: Router) {
     return { ok: true }
   })
   add('DELETE', 'lessons/:id', async context => { const lesson = await ownedLesson(context); await run('DELETE FROM lessons WHERE id = $1', [lesson.id]); await touchCourse(lesson.course_id); return { ok: true } })
+
+  add('GET', 'live-sessions', async context => ({ sessions: await teacherSessions(context.user.id) }))
+  add('POST', 'live-sessions', async context => scheduleSession(context.user, await context.body(liveInput)))
+  add('DELETE', 'live-sessions/:id', async context => cancelSession(context.user.id, context.params.id))
 
   add('GET', 'students', async context => {
     const page = context.page(15)

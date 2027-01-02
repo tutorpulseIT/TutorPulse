@@ -1,3 +1,4 @@
+import { certificateRequests, reviewCertificate, reviewInput } from '../certificates'
 import { z } from 'zod'
 import { studentGroups } from '../../lib/models'
 import { one, rows, run, transaction } from '../db'
@@ -41,6 +42,7 @@ const settingsInput = z.object({
 const announcementInput = z.object({ title: field.text('Title', 150, 3), body: field.text('Message', 5000, 3), audience: z.enum(['All', 'Student', 'Teacher', 'Parent']) })
 const categoryInput = z.object({ name: field.text('Category name', 60, 2), description: field.optionalText('Description', 300), extracurricular: z.union([z.boolean(), z.literal('on')]).transform(Boolean).optional() })
 const programInput = z.object({ title: field.text('Program title', 120, 3), description: field.optionalText('Description', 1000), level: z.enum(['preprimary', 'school', 'intermediate', 'diploma'], { error: 'Choose a level.' }), studentGroup: z.enum(['All', ...studentGroups]).default('All'), published: z.boolean(), courseIds: z.array(field.id).min(1, 'Add at least one course.').max(30, 'Use 30 courses or fewer.') })
+const creditValue = z.number({ error: 'Enter the credits.' }).int('Use whole credits.').min(1, 'Use at least 1 credit.').max(60, 'Use 60 credits or fewer.')
 const uniqueName = (error: unknown) => { throw (error as { code?: string }).code === '23505' ? new ApiError(409, 'That name is already in use.', { name: 'That name is already in use.' }) : error }
 
 export function adminRoutes(router: Router) {
@@ -56,10 +58,13 @@ export function adminRoutes(router: Router) {
       rows('SELECT id, name, role, created_at AS "createdAt" FROM users ORDER BY created_at DESC LIMIT 5'),
       rows('SELECT c.id, c.title, c.status, c.created_at AS "createdAt", t.name AS instructor FROM courses c LEFT JOIN users t ON t.id = c.teacher_id ORDER BY c.created_at DESC LIMIT 5'),
       rows('SELECT id, actor_name AS "actorName", action, target_label AS "targetLabel", created_at AS "createdAt" FROM audit_logs ORDER BY created_at DESC LIMIT 6'),
-      rows(`SELECT c.id, c.title, c.submitted_at AS "submittedAt", t.name AS instructor, k.name AS category, (SELECT count(*)::int FROM lessons l WHERE l.course_id = c.id) AS "lessonCount" FROM courses c LEFT JOIN users t ON t.id = c.teacher_id LEFT JOIN categories k ON k.id = c.category_id WHERE c.status = 'pending' ORDER BY c.submitted_at LIMIT 5`),
+      rows(`SELECT c.id, c.title, c.credits, c.submitted_at AS "submittedAt", t.name AS instructor, k.name AS category, (SELECT count(*)::int FROM lessons l WHERE l.course_id = c.id) AS "lessonCount" FROM courses c LEFT JOIN users t ON t.id = c.teacher_id LEFT JOIN categories k ON k.id = c.category_id WHERE c.status = 'pending' ORDER BY c.submitted_at LIMIT 5`),
     ])
     return { stats, users, enrollments, recentUsers, recentCourses, activity, reviews, period }
   })
+
+  add('GET', 'certificates', certificateRequests)
+  add('POST', 'certificates/:id/review', async context => reviewCertificate(context, await context.body(reviewInput)))
 
   add('GET', 'users', async context => {
     const page = context.page(15)
@@ -147,7 +152,7 @@ export function adminRoutes(router: Router) {
 
   add('GET', 'courses', async context => {
     const page = context.page(15)
-    return paged(await rows<{ total: number }>(`SELECT c.id, c.title, c.status, c.price_cents AS "priceCents", k.name AS category, t.name AS instructor, c.submitted_at AS "submittedAt", c.updated_at AS "updatedAt", (SELECT count(*)::int FROM enrollments e WHERE e.course_id = c.id AND e.status IN ('active', 'completed')) AS "enrollmentCount", (SELECT count(*)::int FROM lessons l WHERE l.course_id = c.id) AS "lessonCount", count(*) OVER ()::int AS total
+    return paged(await rows<{ total: number }>(`SELECT c.id, c.title, c.status, c.credits, c.price_cents AS "priceCents", k.name AS category, t.name AS instructor, c.submitted_at AS "submittedAt", c.updated_at AS "updatedAt", (SELECT count(*)::int FROM enrollments e WHERE e.course_id = c.id AND e.status IN ('active', 'completed')) AS "enrollmentCount", (SELECT count(*)::int FROM lessons l WHERE l.course_id = c.id) AS "lessonCount", count(*) OVER ()::int AS total
       FROM courses c LEFT JOIN categories k ON k.id = c.category_id LEFT JOIN users t ON t.id = c.teacher_id WHERE ($1::text IS NULL OR c.title ILIKE $1 OR t.name ILIKE $1) AND ($2::text IS NULL OR c.status = $2) AND ($3::uuid IS NULL OR c.category_id = $3) ORDER BY CASE WHEN $2 = 'pending' THEN c.submitted_at END, c.updated_at DESC, c.id LIMIT $4 OFFSET $5`,
     [like(context.text('q')), context.choice('status', ['draft', 'pending', 'changes_requested', 'approved', 'rejected', 'archived']), context.uuid('category'), page.size, page.offset]), page)
   })
@@ -157,7 +162,7 @@ export function adminRoutes(router: Router) {
     return { ...await builderCourse(context.params.id), review, history: await rows(`SELECT id, actor_name AS "actorName", action, detail, created_at AS "createdAt" FROM audit_logs WHERE target_type = 'course' AND target_id = $1 ORDER BY created_at DESC LIMIT 20`, [context.params.id]) }
   })
   add('POST', 'courses/:id/review', async context => {
-    const input = await context.body(z.object({ decision: z.enum(['approve', 'reject', 'request_changes']), note: field.optionalText('Note', 2000) }))
+    const input = await context.body(z.object({ decision: z.enum(['approve', 'reject', 'request_changes']), note: field.optionalText('Note', 2000), credits: creditValue.optional() }))
     if (input.decision !== 'approve' && input.note.length < 5) throw new ApiError(400, 'Explain the decision so the teacher knows what to do.', { note: 'Explain the decision so the teacher knows what to do.' })
     const issues = input.decision === 'approve' ? (await publishingIssues(context.params.id).catch(() => { throw notFound('Course') })).issues : []
     if (issues.length) throw new ApiError(409, `This course is not ready: ${issues.map(issue => issue.text).join(' ')}`)
@@ -165,11 +170,21 @@ export function adminRoutes(router: Router) {
     await transaction(async () => {
       const course = await one<{ title: string; teacher_id: string | null }>(`UPDATE courses SET status = $2, review_note = NULLIF($3, ''), reviewed_by = $4, reviewed_at = now(), published_at = CASE WHEN $2 = 'approved' THEN COALESCE(published_at, now()) ELSE published_at END, updated_at = now() WHERE id = $1 AND status = 'pending' RETURNING title, teacher_id`, [context.params.id, status, input.note, context.user.id])
       if (!course) throw new ApiError(409, 'This course is no longer waiting for review.')
+      // The administrator decides what a course is worth. Without a new figure, the course keeps the one it has.
+      if (input.decision === 'approve' && input.credits) await run('UPDATE courses SET credits = $2 WHERE id = $1', [context.params.id, input.credits])
       const action = { approve: 'approved', reject: 'rejected', request_changes: 'changes_requested' }[input.decision]
       await audit(context.user, `course.${action}`, { type: 'course', id: context.params.id, label: course.title }, input.note ? { note: input.note } : {})
       if (course.teacher_id) await notify([course.teacher_id], { type: 'course', title: { approve: 'Course approved', reject: 'Course denied', request_changes: 'Changes requested' }[input.decision], body: `${course.title}${input.note ? `: ${input.note}` : ' is now live.'}`, link: `/teacher/courses/${context.params.id}` })
     })
     return { status }
+  })
+  add('PUT', 'courses/:id/credits', async context => {
+    const { credits } = await context.body(z.object({ credits: creditValue }))
+    // Students who already finished keep the credits they earned then.
+    const course = await one<{ title: string }>('UPDATE courses SET credits = $2, updated_at = now() WHERE id = $1 RETURNING title', [context.params.id, credits])
+    if (!course) throw notFound('Course')
+    await audit(context.user, 'course.credits', { type: 'course', id: context.params.id, label: course.title }, { credits })
+    return { ok: true }
   })
   add('POST', 'courses/:id/status', async context => {
     const { action } = await context.body(z.object({ action: z.enum(['unpublish', 'archive', 'restore']) }))

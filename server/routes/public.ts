@@ -59,7 +59,7 @@ export function publicRoutes(router: Router) {
       (SELECT count(*)::int FROM quizzes q WHERE q.course_id = c.id AND q.status = 'published') AS "quizCount",
       (SELECT count(*)::int FROM lesson_resources r JOIN lessons l ON l.id = r.lesson_id WHERE l.course_id = c.id) AS "resourceCount"
       FROM courses c ${courseCardJoins} LEFT JOIN teacher_profiles p ON p.user_id = c.teacher_id WHERE c.id = $1`, [context.params.id])
-    const enrollment = user?.role === 'Student' ? await one<{ status: string }>(`SELECT status, completed_at AS "completedAt", (SELECT id FROM certificates x WHERE x.course_id = e.course_id AND x.student_id = e.student_id) AS "certificateId" FROM enrollments e WHERE student_id = $1 AND course_id = $2`, [user.id, context.params.id]) : null
+    const enrollment = user?.role === 'Student' ? await one<{ status: string }>(`SELECT status, completed_at AS "completedAt", (SELECT id FROM certificates x WHERE x.course_id = e.course_id AND x.student_id = e.student_id AND x.status = 'approved') AS "certificateId" FROM enrollments e WHERE student_id = $1 AND course_id = $2`, [user.id, context.params.id]) : null
     const mayPreview = user?.role === 'Admin' || (user && course?.teacherId === user.id) || (enrollment && enrollment.status !== 'cancelled')
     if (!course || (course.status !== 'approved' && !mayPreview)) throw notFound('Course')
     const reviews = await rows(`SELECT r.rating, r.comment, r.created_at AS "createdAt", split_part(u.name, ' ', 1) AS author FROM course_reviews r JOIN users u ON u.id = r.student_id WHERE r.course_id = $1 ORDER BY r.created_at DESC LIMIT 20`, [course.id])
@@ -74,7 +74,7 @@ export function publicRoutes(router: Router) {
   }))
 
   router.add('GET', 'certificates/:code', 'public', async context => {
-    const certificate = await one(`SELECT code, kind, program_level AS "programLevel", credits, student_name AS "studentName", course_title AS "courseTitle", completed_at AS "completedAt", issued_at AS "issuedAt" FROM certificates WHERE code = $1`, [context.params.code.toUpperCase()])
+    const certificate = await one(`SELECT code, kind, level, program_level AS "programLevel", credits, student_name AS "studentName", course_title AS "courseTitle", completed_at AS "completedAt", issued_at AS "issuedAt" FROM certificates WHERE code = $1 AND status = 'approved'`, [context.params.code.toUpperCase()])
     if (!certificate) throw notFound('Certificate')
     return { certificate }
   })

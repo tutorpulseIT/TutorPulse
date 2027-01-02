@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { assignmentBody, buildCourse, Client, closeDatabase, lessonBody, linkChild, makeAdmin, publishCourse, quizBody, register, sql } from '../helpers.mjs'
+import { approveCertificates, assignmentBody, buildCourse, Client, closeDatabase, lessonBody, linkChild, makeAdmin, publishCourse, quizBody, register, sql } from '../helpers.mjs'
 
 let admin, teacher, student, parent
 before(async () => { [admin, teacher, student, parent] = await Promise.all([makeAdmin(), register('Teacher', 'Tina Teacher'), register('Student', 'Sam Student'), register('Parent', 'Pat Parent')]) })
@@ -59,6 +59,9 @@ test('the full journey: draft, review, enroll, learn, submit, grade, quiz, certi
   assert.equal(done.attempt.percent, 100)
   assert.equal(done.questions[0].correct, true)
 
+  const [waiting] = (await student.get('student/certificates')).certificates
+  assert.deepEqual([waiting.status, waiting.code], ['pending', null])
+  await approveCertificates(admin, student.id)
   const { certificates } = await student.get('student/certificates')
   assert.equal(certificates.length, 1)
   assert.equal((await new Client().get(`certificates/${certificates[0].code}`)).certificate.studentName, 'Sam Student')

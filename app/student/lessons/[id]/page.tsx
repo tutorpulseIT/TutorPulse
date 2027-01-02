@@ -26,7 +26,7 @@ export default function LessonPage({ params }: { params: Promise<{ id: string }>
   }, [id, ready])
   const complete = useAction(async (completed: boolean, nextId: string | null) => {
     const { courseCompleted } = await api<{ courseCompleted: boolean }>(`student/lessons/${id}/complete`, { method: 'PUT', body: { completed } })
-    if (completed && courseCompleted && !nextId) toast('Course completed. Your certificate is ready.')
+    if (completed && courseCompleted && !nextId) toast('Course completed. Your certificate will be ready once an administrator approves it.')
     if (completed && nextId) router.push(`/student/lessons/${nextId}`); else data.reload()
   })
   const bookmark = useAction(async (kind: 'lesson' | 'resource', target: string, saved: boolean) => { await api('student/bookmarks', { method: 'PUT', body: { kind, id: target, saved } }); toast(saved ? 'Saved to bookmarks.' : 'Bookmark removed.'); data.reload() })

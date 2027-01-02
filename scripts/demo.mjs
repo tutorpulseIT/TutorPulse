@@ -5,7 +5,7 @@ import path from 'node:path'
 import pg from 'pg'
 import { connectionConfig, loadEnv, root } from './env.mjs'
 import { migrate } from './migrate.mjs'
-import { about, academic, activities, allClasses, diploma, lessonText, preprimary, quizzes, senior, streams } from './demo-data.mjs'
+import { about, academic, activities, allClasses, diploma, lessonText, preprimary, levelled, quizzes, senior, streams } from './demo-data.mjs'
 
 loadEnv()
 const database = 'tutorpulse_demo'
@@ -65,19 +65,19 @@ for (const [name, classGroup] of [['Anu', 'Nursery'], ['Aarav', 'Class 3']]) awa
 for (const name of ['Hindi', 'Social Science', 'Commerce']) await admin.post('admin/categories', { name, description: '' })
 const { categories } = await teacher.get('categories')
 
-async function course({ group, name, category, credits, topics }) {
+async function course({ group, name, category, credits, topics, level = 'Beginner', description = about[name] }) {
   const title = group === 'Diploma' ? name : `${group} ${name}`
   const author = activities.some(item => item.group === group && item.name === name) ? artsTeacher : teacher
   const { course } = await author.post('teacher/courses', { title })
-  await author.put(`teacher/courses/${course.id}`, { title, description: about[name], categoryId: categories.find(item => item.name === category).id, difficulty: 'Beginner', durationMinutes: 180, objectives: topics, credits, studentGroup: group })
+  await author.put(`teacher/courses/${course.id}`, { title, description, categoryId: categories.find(item => item.name === category).id, difficulty: level, durationMinutes: 180, objectives: topics, credits, studentGroup: group })
   const { module } = await author.post(`teacher/courses/${course.id}/modules`, { title: 'Unit 1', description: '' })
   const lessons = []
   for (const topic of [...topics, 'Revision and practice']) lessons.push((await author.post(`teacher/modules/${module.id}/lessons`, lessonBody(topic, { body: lessonText(topic, name) }))).lesson.id)
   await author.post(`teacher/courses/${course.id}/status`, { action: 'publish' })
-  await admin.post(`admin/courses/${course.id}/review`, { decision: 'approve', note: '' })
-  return { id: course.id, group, name, lessons }
+  await admin.post(`admin/courses/${course.id}/review`, { decision: 'approve', note: '', credits })
+  return { id: course.id, group, name, level, lessons }
 }
-const wanted = [...academic, ...senior, ...diploma, ...activities]
+const wanted = [...academic, ...senior, ...diploma, ...activities, ...levelled]
 console.log(`Creating ${wanted.length} sample courses. This takes a few minutes.`)
 const made = []
 for (let index = 0; index < wanted.length; index += 5) made.push(...await Promise.all(wanted.slice(index, index + 5).map(course)))
@@ -133,6 +133,14 @@ for (const [name, [right, score]] of Object.entries(marks)) {
 const report = (child, courseId, extra) => teacher.put(`teacher/students/${child}/report-cards`, { courseId, term: 'Term 1', publish: true, ...extra })
 await report(student.id, find('Class 8', 'Mathematics').id, { examPercent: 86, ratings: { understanding: 'Excellent', participation: 'Good', homework: 'Excellent', discipline: 'Good' }, strengths: 'Solves equations accurately and shows each step.', improvements: 'Practise word problems on ratio and proportion.', remarks: 'A very good term. Keep practising regularly.' })
 await report(student.id, find('Class 8', 'English').id, { examPercent: 58, ratings: { understanding: 'Satisfactory', participation: 'Needs improvement', homework: 'Satisfactory', discipline: 'Good' }, strengths: 'Reads with good understanding.', improvements: 'Needs to improve grammar and speak up more in class.', remarks: 'Can do much better with twenty minutes of reading every day.' })
+
+// Certificates earned so far are approved. The Ethical Hacking one finished next is left for the administrator to try.
+for (const { id } of await sql("SELECT id FROM certificates WHERE student_id = $1", [student.id])) await admin.post(`admin/certificates/${id}/review`, { decision: 'approve', note: '' })
+for (const level of ['Beginner', 'Intermediate']) await student.post('student/enrollments', { courseId: find('Class 8', `Ethical Hacking: ${level}`).id })
+await finish(find('Class 8', 'Ethical Hacking: Beginner'))
+for (const [name, title, hours] of [['Mathematics', 'Doubt clearing class', 2], ['Ethical Hacking: Intermediate', 'Practice lab walkthrough', 26]]) {
+  await teacher.post('teacher/live-sessions', { courseId: find('Class 8', name).id, title, startsAt: new Date(Date.now() + hours * 3_600_000).toISOString(), durationMinutes: 45, link: `https://meet.jit.si/TutorPulse-Demo-${find('Class 8', name).id.slice(0, 8)}` })
+}
 
 // One of the parent's children, so the parent has a report card to open.
 const [{ id: aarav }] = await sql("SELECT id FROM users WHERE name = 'Aarav'")

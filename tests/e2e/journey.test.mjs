@@ -195,7 +195,10 @@ test('a course goes from draft to certificate across all four roles', async () =
   await click(teacher.page, 'Publish grade')
   await teacher.page.getByText('Graded', { exact: true }).waitFor()
 
-  // Certificate
+  // Certificate, once the administrator has approved it
+  await admin.page.goto('/admin/certificates?q=Sia%20Learner')
+  await admin.page.getByRole('button', { name: /^Approve/ }).click()
+  await admin.page.getByText('Nothing to approve').waitFor()
   await student.page.goto('/student/certificates')
   const download = student.page.waitForEvent('download')
   await click(student.page, 'Download')

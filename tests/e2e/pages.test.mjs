@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
-import { closeDatabase, seedSchool } from '../helpers.mjs'
+import { approveCertificates, closeDatabase, seedSchool } from '../helpers.mjs'
 import { accessibility, launch, openAs, overflow, screenshot, visit, widths } from '../browser.mjs'
 
 let browser
@@ -11,14 +11,15 @@ before(async () => {
   // A completed program, so the programs and certificates pages have one to show.
   const program = await school.admin.post('admin/programs', { title: 'Class 8 Program', description: '', level: 'school', published: true, courseIds: [school.finished.id] })
   await school.student.post(`student/programs/${program.id}/enrollment`)
+  await approveCertificates(school.admin, school.student.id)
   browser = await launch()
   const { course, quiz, assignment, open, submission, attemptId, conversation, student, teacher, waiting, draft } = school
   pages = {
     public: ['/', '/courses', `/courses/${course.id}`, '/about', '/contact', '/login', '/register', '/forgot-password', '/reset-password?token=none', '/terms', '/privacy', '/verify/TP-NONE', '/no-such-page'],
-    student: ['dashboard', 'explore', `explore/${course.id}`, 'grade', 'programs', 'activities', 'learning', `courses/${course.id}`, `lessons/${course.lessons[1]}`, 'assignments', `assignments/${assignment.id}`, `assignments/${open.id}`, 'quizzes', `quizzes/${quiz.id}`, `attempts/${attemptId}`, 'results', 'progress', 'achievements', 'certificates', 'report-cards', 'bookmarks', 'announcements', 'family', 'notifications', 'profile', 'settings'].map(name => `/student/${name}`),
-    teacher: ['dashboard', 'courses', 'courses/new', 'drafts', `courses/${draft.id}`, ...['curriculum', 'assessments', 'settings', 'review'].map(step => `courses/${draft.id}?step=${step}`), 'students', `students/${student.id}`, 'report-cards', 'assignments', 'assignments/new', `assignments/${assignment.id}`, 'submissions', `submissions/${submission.id}`, 'quizzes', 'quizzes/new', `quizzes/${quiz.id}`, `quizzes/${quiz.id}?tab=results`, 'analytics', 'announcements', `messages?conversation=${conversation.id}`, 'notifications', 'profile', 'settings'].map(name => `/teacher/${name}`),
+    student: ['dashboard', 'explore', `explore/${course.id}`, 'grade', 'programs', 'live', 'activities', 'learning', `courses/${course.id}`, `lessons/${course.lessons[1]}`, 'assignments', `assignments/${assignment.id}`, `assignments/${open.id}`, 'quizzes', `quizzes/${quiz.id}`, `attempts/${attemptId}`, 'results', 'progress', 'achievements', 'certificates', 'report-cards', 'bookmarks', 'announcements', 'family', 'notifications', 'profile', 'settings'].map(name => `/student/${name}`),
+    teacher: ['dashboard', 'courses', 'courses/new', 'drafts', `courses/${draft.id}`, ...['curriculum', 'assessments', 'settings', 'review'].map(step => `courses/${draft.id}?step=${step}`), 'students', `students/${student.id}`, 'live', 'report-cards', 'assignments', 'assignments/new', `assignments/${assignment.id}`, 'submissions', `submissions/${submission.id}`, 'quizzes', 'quizzes/new', `quizzes/${quiz.id}`, `quizzes/${quiz.id}?tab=results`, 'analytics', 'announcements', `messages?conversation=${conversation.id}`, 'notifications', 'profile', 'settings'].map(name => `/teacher/${name}`),
     parent: ['dashboard', 'children', 'explore', `explore/${course.id}`, 'overview', 'progress', 'assignments', 'performance', 'report-cards', `messages?conversation=${conversation.id}`, 'announcements', 'notifications', 'profile', 'settings'].map(name => `/parent/${name}`),
-    admin: ['dashboard', 'users', `users/${student.id}`, `users/${teacher.id}`, 'students', 'teachers', 'parents', 'courses', `courses/${course.id}`, 'approvals', `approvals/${waiting.id}`, 'categories', 'programs', 'enrollments', 'analytics', 'reports', 'reports?report=performance', 'announcements', 'support', 'audit-logs', 'notifications', 'settings', 'account'].map(name => `/admin/${name}`),
+    admin: ['dashboard', 'users', `users/${student.id}`, `users/${teacher.id}`, 'students', 'teachers', 'parents', 'courses', `courses/${course.id}`, 'approvals', `approvals/${waiting.id}`, 'categories', 'programs', 'certificates', 'certificates?status=approved', 'enrollments', 'analytics', 'reports', 'reports?report=performance', 'announcements', 'support', 'audit-logs', 'notifications', 'settings', 'account'].map(name => `/admin/${name}`),
   }
 })
 after(async () => { await browser?.close(); await closeDatabase() })

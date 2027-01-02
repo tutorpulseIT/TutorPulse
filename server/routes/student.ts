@@ -3,6 +3,7 @@ import { one, rows, run, transaction } from '../db'
 import { rateLimit } from '../auth'
 import { ApiError, field, isUuid, notFound, type Context, type Router } from '../http'
 import { activeEnrollment, assertOwnFile, enroll, getSettings, notify, notifyParents } from '../services'
+import { studentSessions } from '../live'
 import { achievementMetrics, awardAchievements, evaluateCompletion } from '../progress'
 import { analytics, ensureReminders, overview, studentAchievements, studentAnnouncements, studentAssignments, studentCourses, studentQuizzes, studentResults } from '../academic'
 import { courseCardColumns, courseCardJoins, curriculum } from './public'
@@ -96,7 +97,7 @@ export function studentRoutes(router: Router) {
     return { classGroup }
   })
   // Everything for the student's class, academic and extracurricular, with where the student stands in each.
-  add('GET', 'class-courses', async context => ({ courses: await rows(`SELECT ${courseCardColumns}, e.status, t.name AS instructor, COALESCE((SELECT round(100.0 * count(p.completed_at) / NULLIF(count(*), 0))::int FROM lessons l LEFT JOIN lesson_progress p ON p.lesson_id = l.id AND p.student_id = $1 WHERE l.course_id = c.id), 0) AS progress, (SELECT code FROM certificates x WHERE x.course_id = c.id AND x.student_id = $1) AS "certificateCode"
+  add('GET', 'class-courses', async context => ({ courses: await rows(`SELECT ${courseCardColumns}, e.status, t.name AS instructor, COALESCE((SELECT round(100.0 * count(p.completed_at) / NULLIF(count(*), 0))::int FROM lessons l LEFT JOIN lesson_progress p ON p.lesson_id = l.id AND p.student_id = $1 WHERE l.course_id = c.id), 0) AS progress, (SELECT code FROM certificates x WHERE x.course_id = c.id AND x.student_id = $1 AND x.status = 'approved') AS "certificateCode"
     FROM courses c ${courseCardJoins} JOIN student_profiles s ON s.user_id = $1 LEFT JOIN enrollments e ON e.course_id = c.id AND e.student_id = $1 AND e.status <> 'cancelled'
     WHERE c.student_group IN (s.class_group, 'All') AND c.status = 'approved' AND (c.visibility = 'public' OR e.id IS NOT NULL) AND (c.enrollment_open OR e.id IS NOT NULL)
     ORDER BY c.student_group = 'All', lower(c.title)`, [context.user.id]) }))
@@ -264,7 +265,9 @@ export function studentRoutes(router: Router) {
     const [items, metrics] = await Promise.all([studentAchievements(context.user.id), achievementMetrics(context.user.id)])
     return { achievements: items.map(item => ({ ...item, current: Math.min(item.target, Math.floor(metrics[item.metric])) })) }
   })
-  add('GET', 'certificates', async context => ({ certificates: await rows(`SELECT id, code, course_id AS "courseId", kind, program_level AS "programLevel", credits, student_name AS "studentName", course_title AS "courseTitle", completed_at AS "completedAt", issued_at AS "issuedAt" FROM certificates WHERE student_id = $1 ORDER BY issued_at DESC`, [context.user.id]), platform: (await getSettings()).name }))
+  add('GET', 'live-sessions', async context => ({ sessions: await studentSessions(context.user.id) }))
+  // A certificate's code is what proves it, so it is only given out once an administrator has approved it.
+  add('GET', 'certificates', async context => ({ certificates: await rows(`SELECT id, CASE WHEN status = 'approved' THEN code END AS code, status, level, review_note AS "reviewNote", course_id AS "courseId", kind, program_level AS "programLevel", credits, student_name AS "studentName", course_title AS "courseTitle", completed_at AS "completedAt", issued_at AS "issuedAt" FROM certificates WHERE student_id = $1 ORDER BY issued_at DESC`, [context.user.id]), platform: (await getSettings()).name }))
   add('GET', 'announcements', async context => ({ announcements: await studentAnnouncements(context.user.id, 'Student') }))
 
   add('GET', 'bookmarks', async context => ({ bookmarks: await rows(`SELECT b.id, b.created_at AS "createdAt", CASE WHEN b.course_id IS NOT NULL THEN 'course' WHEN b.lesson_id IS NOT NULL THEN 'lesson' ELSE 'resource' END AS kind, COALESCE(c.title, l.title, r.title) AS title, lc.title AS "courseTitle",

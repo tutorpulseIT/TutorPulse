@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { after, test } from 'node:test'
-import { Client, closeDatabase, linkChild, makeAdmin, publishCourse, register } from '../helpers.mjs'
+import { Client, approveCertificates, closeDatabase, sql, linkChild, makeAdmin, publishCourse, register } from '../helpers.mjs'
 
 after(closeDatabase)
 const name = label => `${label} ${randomBytes(4).toString('hex')}`
@@ -33,8 +33,10 @@ test('a program enrolls every course, awards credits and one certificate for eac
   assert.deepEqual([halfway.earnedCredits, halfway.totalCredits, halfway.completedAt], [10, 14, null])
 
   // A later change to the course does not rewrite credits already earned.
-  await teacher.put(`teacher/courses/${maths.id}`, { title: maths.title, credits: 30, categoryId: categories.find(item => item.name === 'Science').id })
+  await admin.put(`admin/courses/${maths.id}/credits`, { credits: 30 })
   await finish(student, singing)
+  const studentId = student.id
+  await approveCertificates(admin, studentId)
   const { certificates } = await student.get('student/certificates')
   assert.deepEqual(certificates.map(item => [item.kind, item.credits]).sort(), [['activity', 4], ['course', 10], ['program', 14]])
   const program = certificates.find(item => item.kind === 'program')
@@ -51,14 +53,22 @@ test('a program enrolls every course, awards credits and one certificate for eac
   // Courses finished before joining count at once.
   const later = await admin.post('admin/programs', { ...input, title: name('Diploma'), level: 'diploma', published: true })
   await student.post(`student/programs/${later.id}/enrollment`)
+  await approveCertificates(admin, studentId)
   assert.equal((await student.get('student/certificates')).certificates.length, 4)
 })
 
-test('credits are limited to 1 to 60', async () => {
-  const teacher = await register('Teacher')
-  const { course } = await teacher.post('teacher/courses', { title: 'Credit limits' })
-  await teacher.put(`teacher/courses/${course.id}`, { title: 'Credit limits', credits: 0 }, 400)
-  await teacher.put(`teacher/courses/${course.id}`, { title: 'Credit limits', credits: 61 }, 400)
+test('only the administrator sets credits, from 1 to 60', async () => {
+  const [teacher, admin] = await Promise.all([register('Teacher'), makeAdmin()])
+  const course = await publishCourse(teacher, admin, { lessons: 1, settings: { credits: 50 } })
+  const credits = async () => (await teacher.get(`teacher/courses/${course.id}`)).course.credits
+  assert.equal(await credits(), 50)
+  // Whatever a teacher sends is ignored.
+  await teacher.put(`teacher/courses/${course.id}`, { title: course.title, credits: 7 })
+  assert.equal(await credits(), 50)
+  await teacher.put(`admin/courses/${course.id}/credits`, { credits: 7 }, 403)
+  for (const value of [0, 61]) await admin.put(`admin/courses/${course.id}/credits`, { credits: value }, 400)
+  await admin.put(`admin/courses/${course.id}/credits`, { credits: 60 })
+  assert.equal(await credits(), 60)
 })
 
 test('a student saves their class and is only recommended courses for it', async () => {
@@ -139,4 +149,49 @@ test('a teacher tells courses and students apart by class', async () => {
   assert.equal((await teacher.get('teacher/students?class=Class%208')).items.length, 0)
   const titles = (await teacher.get('teacher/analytics')).courses.map(item => item.title)
   assert.ok(titles.includes('English (Class 7)') && titles.includes('English (Class 8)'))
+})
+
+test('each level of a course has its own certificate, which only an administrator can issue', async () => {
+  const [teacher, admin, student] = await Promise.all([register('Teacher'), makeAdmin(), register('Student')])
+  await student.put('student/class', { classGroup: 'Class 10' })
+  const title = name('Class 10 Ethical Hacking')
+  const beginner = await publishCourse(teacher, admin, { lessons: 1, title, settings: { studentGroup: 'Class 10', difficulty: 'Beginner' } })
+  const advanced = await publishCourse(teacher, admin, { lessons: 1, title: `${title} Advanced`, settings: { studentGroup: 'Class 10', difficulty: 'Advanced' } })
+  for (const course of [beginner, advanced]) { await student.post('student/enrollments', { courseId: course.id }); await finish(student, course) }
+
+  const queue = (await admin.get(`admin/certificates?status=pending&q=${encodeURIComponent(title)}`)).items
+  assert.deepEqual(queue.map(item => [item.level, item.lessonsDone, item.lessonsTotal]).sort(), [['Advanced', 1, 1], ['Beginner', 1, 1]])
+  const [first, second] = queue
+  const [{ code }] = await sql('SELECT code FROM certificates WHERE id = $1', [first.id])
+  // Nothing proves the course until it is approved, and nobody but an administrator can approve it.
+  await new Client().get(`certificates/${code}`, 404)
+  for (const other of [student, teacher]) await other.post(`admin/certificates/${first.id}/review`, { decision: 'approve', note: '' }, 403)
+
+  await admin.post(`admin/certificates/${first.id}/review`, { decision: 'reject', note: '' }, 400)
+  await admin.post(`admin/certificates/${first.id}/review`, { decision: 'reject', note: 'Please revise the lab.' })
+  await admin.post(`admin/certificates/${second.id}/review`, { decision: 'approve', note: '' })
+  await admin.post(`admin/certificates/${second.id}/review`, { decision: 'reject', note: 'Changed my mind.' }, 409)
+  const mine = (await student.get('student/certificates')).certificates
+  assert.deepEqual(mine.map(item => [item.status, item.code === null]).sort(), [['approved', false], ['rejected', true]])
+  assert.equal(mine.find(item => item.status === 'rejected').reviewNote, 'Please revise the lab.')
+  await admin.post(`admin/certificates/${first.id}/review`, { decision: 'approve', note: '' })
+  await new Client().get(`certificates/${code}`)
+  assert.equal((await student.get('student/certificates')).certificates.filter(item => item.status === 'approved' && item.studentName).length, 2)
+})
+
+test('a teacher schedules a live class that only students of the course can see', async () => {
+  const [teacher, other, admin, student, outsider] = await Promise.all([register('Teacher'), register('Teacher'), makeAdmin(), register('Student'), register('Student')])
+  const course = await publishCourse(teacher, admin, { lessons: 1 })
+  await student.put('student/class', { classGroup: 'Class 8' })
+  await student.post('student/enrollments', { courseId: course.id })
+  const session = { courseId: course.id, title: 'Doubt class', startsAt: new Date(Date.now() + 3_600_000).toISOString(), durationMinutes: 45, link: 'https://meet.example.test/room' }
+  await teacher.post('teacher/live-sessions', { ...session, link: 'javascript:alert(1)' }, 400)
+  await teacher.post('teacher/live-sessions', { ...session, startsAt: new Date(Date.now() - 3_600_000).toISOString() }, 400)
+  await other.post('teacher/live-sessions', session, 404)
+  const { session: saved } = await teacher.post('teacher/live-sessions', session)
+  assert.deepEqual((await student.get('student/live-sessions')).sessions.map(item => [item.link, item.ended, item.started]), [[session.link, false, false]])
+  assert.equal((await outsider.get('student/live-sessions')).sessions.length, 0)
+  await other.del(`teacher/live-sessions/${saved.id}`, 404)
+  await teacher.del(`teacher/live-sessions/${saved.id}`)
+  assert.equal((await student.get('student/live-sessions')).sessions.length, 0)
 })

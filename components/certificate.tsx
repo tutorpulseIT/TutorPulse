@@ -5,8 +5,8 @@ import { Download, ExternalLink } from 'lucide-react'
 import { formatDate, useAction } from '../lib/client'
 import { Alert, Button, ButtonLink } from './ui'
 
-export type CertificateData = { id: string; code: string; courseId: string | null; kind: 'course' | 'activity' | 'program'; programLevel: string | null; credits: number | null; studentName: string; courseTitle: string; completedAt: string }
-export const certificateTitle = ({ kind, programLevel }: Pick<CertificateData, 'kind' | 'programLevel'>) => kind === 'activity' ? 'Extracurricular certificate' : kind !== 'program' ? 'Certificate of completion' : programLevel === 'diploma' ? 'Diploma' : 'Program certificate'
+export type CertificateData = { id: string; code: string; level?: string | null; courseId: string | null; kind: 'course' | 'activity' | 'program'; programLevel: string | null; credits: number | null; studentName: string; courseTitle: string; completedAt: string }
+export const certificateTitle = ({ kind, programLevel, level }: Pick<CertificateData, 'kind' | 'programLevel' | 'level'>) => kind === 'activity' ? 'Extracurricular certificate' : kind !== 'program' ? (level ? `${level} level certificate` : 'Certificate of completion') : programLevel === 'diploma' ? 'Diploma' : 'Program certificate'
 export const programDisclaimer = 'Awarded for completing a TutorPulse program. It is not a school board, university or government qualification.'
 const escapeText = (text: string) => text.replace(/[&<>"']/g, letter => `&#${letter.charCodeAt(0)};`)
 const fit = (text: string, size: number, limit: number) => Math.min(size, Math.floor(size * limit / Math.max(text.length, 1)))

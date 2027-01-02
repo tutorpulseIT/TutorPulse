@@ -56,7 +56,7 @@ To run the faster production build instead of the development server, use `npm r
 2. An **admin** approves it, asks for changes or rejects it. Approved courses appear in the catalog.
 3. A **student** enrolls. Free courses open at once; paid courses open when an admin confirms the payment.
 4. The student takes lessons, submits assignments and takes quizzes. The teacher grades and gives feedback.
-5. Finishing every requirement issues a certificate that anyone can verify by its code.
+5. Finishing every requirement requests a certificate. Once an administrator approves it, anyone can verify it by its code. Teachers can also schedule live classes by sharing a meeting link.
 6. A **parent** asks to link to a child. After the student approves, the parent sees that child's progress and can message their teachers.
 
 ## Structure

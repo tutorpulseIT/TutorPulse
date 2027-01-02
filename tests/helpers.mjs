@@ -69,9 +69,14 @@ export async function buildCourse(teacher, { title = `Course ${randomUUID().slic
 export async function publishCourse(teacher, admin, options) {
   const course = await buildCourse(teacher, options)
   assert.equal((await teacher.post(`teacher/courses/${course.id}/status`, { action: 'publish' })).status, 'pending')
-  await admin.post(`admin/courses/${course.id}/review`, { decision: 'approve', note: '' })
+  await admin.post(`admin/courses/${course.id}/review`, { decision: 'approve', note: '', credits: options?.settings?.credits })
   return course
 }
+// Approves every certificate waiting for one student, as an administrator would.
+export async function approveCertificates(admin, studentId) {
+  for (const { id } of await sql("SELECT id FROM certificates WHERE student_id = $1 AND status = 'pending'", [studentId])) await admin.post(`admin/certificates/${id}/review`, { decision: 'approve', note: '' })
+}
+
 export async function linkChild(parent, student) {
   await parent.post('parent/children', { email: student.email })
   const request = (await student.get('student/parents')).links.find(link => link.email === parent.email)
@@ -119,5 +124,7 @@ export async function seedSchool() {
   const { conversation } = await parent.post('parent/conversations', { studentId: student.id, courseId: course.id, body: 'How is Sam doing in class?' })
   await teacher.post(`conversations/${conversation.id}/messages`, { body: 'Very well. The last report was excellent.' })
   await new Client().post('contact', { name: 'Visitor', email: 'visitor@example.test', subject: 'Joining', message: 'How do I enroll my class?' })
+  await approveCertificates(admin, student.id)
+  await teacher.post('teacher/live-sessions', { courseId: course.id, title: 'Doubt clearing class', startsAt: new Date(Date.now() + 86_400_000).toISOString(), durationMinutes: 45, link: 'https://meet.jit.si/TutorPulse-test' })
   return { teacher, student, parent, admin, course, finished, waiting, draft, paid, quiz, assignment, open, submission, attemptId, conversation }
 }

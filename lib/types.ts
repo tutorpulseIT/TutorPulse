@@ -17,6 +17,7 @@ export type CurrentUser = {
   unreadNotifications: number
   // Work that needs this person: family requests, submissions to grade or courses to review, depending on the role.
   waiting: number
+  certificatesWaiting: number
 }
 export type Page<T> = { items: T[]; page: number; pageSize: number; total: number; pages: number }
 export type PublicSettings = { name: string; description: string; supportEmail: string; logoFileId: string | null; registration: { Student: boolean; Teacher: boolean; Parent: boolean } }

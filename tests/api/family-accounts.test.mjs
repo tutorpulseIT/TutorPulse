@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { buildCourse, Client, closeDatabase, linkChild, makeAdmin, password, publishCourse, register, sql, uniqueEmail } from '../helpers.mjs'
+import { approveCertificates, buildCourse, Client, closeDatabase, linkChild, makeAdmin, password, publishCourse, register, sql, uniqueEmail } from '../helpers.mjs'
 
 let admin, teacher
 before(async () => { [admin, teacher] = await Promise.all([makeAdmin(), register('Teacher', 'Tom Teacher')]) })
@@ -30,6 +30,7 @@ test('a parent adds children without email, opens each profile and returns with 
   assert.ok((await device.get('student/class-courses')).courses.some(item => item.id === course.id))
   await device.post('student/enrollments', { courseId: course.id })
   for (const id of course.lessons) await device.put(`student/lessons/${id}/complete`, { completed: true })
+  await approveCertificates(admin, child.id)
   const [certificate] = (await device.get('student/certificates')).certificates
   assert.equal(certificate.studentName, 'Little One')
   assert.ok((await teacher.get('teacher/students?q=Little%20One')).items.length)
